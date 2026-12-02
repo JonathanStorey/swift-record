@@ -6,13 +6,14 @@ public import Versioning
 /// from JSON.
 ///
 /// Each field reads in its natural form: `Int64` and `Double` as numbers, `String` as a string, `Bytes` as base64
-/// text, Date/Time as seconds since 2001-01-01, so both date strategies read the same, and a list element by element.
+/// text, Date/Time as seconds since 2001-01-01, so both date strategies read the same, `Asset` as its file's URL, which
+/// an `@Asset` reads and a database copies into its own folder, and a list element by element.
 /// The `json` field's entries are added for every key without a field, since a field wins.
 ///
 /// The schema settles what a field cannot say for itself: an `Int64` `0` or `1` under `boolean` reads as `false` or
 /// `true`, and a `String` under `number(format: .decimal)` reads as its exact number. Nothing else is checked against
-/// the schema, so a field of another type, such as another version's, is read as it is. System fields, assets,
-/// references and locations are not read.
+/// the schema, so a field of another type, such as another version's, is read as it is. System fields, references
+/// and locations are not read.
 public struct CKRecordDecoder: Sendable {
     public init() {}
 
@@ -55,7 +56,7 @@ extension CKRecordDecoder {
 }
 
 private extension CKRecordDecoder {
-    /// The JSON for `field` under `schema`, or `nil` when it has none, such as an asset.
+    /// The JSON for `field` under `schema`, or `nil` when it has none, such as a reference.
     func json(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
         let schema = schema?.unwrapped
         guard let list = field as? NSArray else { return scalar(field, as: schema) }
@@ -67,6 +68,8 @@ private extension CKRecordDecoder {
     /// The JSON for a single `field` under `schema`, or `nil` when it has none.
     func scalar(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
         switch field {
+        case let asset as CKAsset:
+            return asset.fileURL.map { .string($0.absoluteString) }
         case let date as Date:
             return try? JSONRepresentation(date.timeIntervalSinceReferenceDate)
         case let data as Data:
@@ -88,9 +91,12 @@ private extension CKRecordDecoder {
 }
 
 private extension JSONSchema {
-    /// The schema without an optional wrapper.
+    /// The schema without an optional wrapper or annotations.
     var unwrapped: JSONSchema {
-        if case .optional(let wrapped) = self { wrapped.unwrapped } else { self }
+        switch self {
+        case .optional(let wrapped), .annotated(let wrapped, _): wrapped.unwrapped
+        default: self
+        }
     }
 
     /// The schema of a list's elements, without an optional wrapper, or `nil` when it is not a list.

@@ -17,6 +17,9 @@ public import Versioning
 /// | `string`, including `UUID`, `URL` and `String` raw-value enums | `String` |
 /// | `string(format: .base64)`, `Data` | `Bytes` |
 /// | `array` or `set` of any of the above | a list of that type |
+/// | an `@Asset`, a string marked `x-asset` | `Asset`, a `CKAsset` of its file |
+///
+/// Only a top-level `@Asset` can be sent as a file, so a schema with one anywhere deeper throws.
 ///
 /// Every other key goes in one `json` field, a JSON object of just those keys: a nested object or list, a key the
 /// schema does not declare, a value with no field type, such as an integer beyond `Int64`, and a name CloudKit refuses
@@ -107,6 +110,9 @@ private extension CKRecordEncoder {
             throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "The JSON is not an object."))
         }
         let properties = schema.properties ?? [:]
+        guard schema.json.assetKeywordCount == properties.values.count(where: \.isAsset) else {
+            throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type") has an @Asset below its top level. Only a top-level property can hold an asset."))
+        }
         var others: JSONRepresentation.Object = []
         for (key, value) in pairs {
             if Self.isFieldName(key), let property = properties[key], let field = field(value, as: property) {
@@ -143,7 +149,9 @@ private extension CKRecordEncoder {
     /// The field for `value` under `schema`, or `nil` when CloudKit has no field type for it.
     func field(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
-        case (.optional(let wrapped), _):
+        case (_, .string(let text)) where schema.isAsset:
+            return URL(string: text).flatMap { $0.isFileURL ? CKAsset(fileURL: $0) : nil }
+        case (.optional(let wrapped), _), (.annotated(let wrapped, _), _):
             return field(value, as: wrapped)
         case let (.array(items), .array(elements)), let (.set(items), .array(elements)):
             let fields = elements.compactMap { scalar($0, as: items) }
@@ -185,11 +193,27 @@ extension JSONSchema {
 }
 
 private extension JSONSchema {
+    /// Whether this is an `@Asset`'s schema, a file URL sent as a `CKAsset`.
+    var isAsset: Bool {
+        annotations.contains(.keyword("asset"))
+    }
+
     /// The record type of `value`: the name of the type this schema was recorded from.
     func recordType(of value: some Any) throws -> CKRecord.RecordType {
         guard let title else {
             throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "\(type(of: value)) has no name to use as a record type."))
         }
         return title
+    }
+}
+
+private extension JSONRepresentation {
+    /// How many times `"x-asset"` appears as a key, at any depth.
+    var assetKeywordCount: Int {
+        switch self {
+        case .object(let object): object.reduce(0) { $0 + ($1.key == "x-asset" ? 1 : 0) + $1.value.assetKeywordCount }
+        case .array(let elements): elements.reduce(0) { $0 + $1.assetKeywordCount }
+        default: 0
+        }
     }
 }
