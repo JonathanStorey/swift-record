@@ -1,0 +1,198 @@
+public import CloudKit
+public import Foundation
+public import Versioning
+
+/// Encodes a JSON object as a CloudKit record whose fields are the object's own top-level keys, the way `JSONEncoder`
+/// encodes a value as JSON.
+///
+/// Each key the schema declares becomes a field of the nearest CloudKit type:
+///
+/// | Schema | Field |
+/// |---|---|
+/// | `boolean` | `Int64`, `0` or `1` |
+/// | `integer`, including `Int` raw-value enums | `Int64` |
+/// | `number` | `Double` |
+/// | `number(format: .date)`, a `Date` | `Double`, or Date/Time with `.timestamp` |
+/// | `number(format: .decimal)`, a `Decimal` | `String` of its exact text, or `Double` with `.double` |
+/// | `string`, including `UUID`, `URL` and `String` raw-value enums | `String` |
+/// | `string(format: .base64)`, `Data` | `Bytes` |
+/// | `array` or `set` of any of the above | a list of that type |
+///
+/// Every other key goes in one `json` field, a JSON object of just those keys: a nested object or list, a key the
+/// schema does not declare, a value with no field type, such as an integer beyond `Int64`, and a name CloudKit refuses
+/// or keeps for itself.
+public struct CKRecordEncoder: Sendable {
+    /// How a `Date`, a number whose schema format is `.date`, is written.
+    public enum DateEncodingStrategy: Sendable {
+        /// As `JSONEncoder` writes it by default: a `Double` of seconds since 2001-01-01, so it round-trips exactly.
+        case deferredToDate
+        /// As a CloudKit Date/Time field, which CloudKit can sort and query. CloudKit keeps it to the millisecond.
+        case timestamp
+    }
+
+    /// How a `Decimal`, a number whose schema format is `.decimal`, is written. CloudKit has no decimal type.
+    public enum DecimalEncodingStrategy: Sendable {
+        /// As a `String` of its exact text, such as `0.1`, so it round-trips exactly. CloudKit compares it as text.
+        case string
+        /// As a `Double`, which CloudKit can sort and query, rounded to about 15 significant digits.
+        case double
+    }
+
+    /// How a `Date` is written. The default, `.deferredToDate`, round-trips exactly.
+    public var dateEncodingStrategy: DateEncodingStrategy = .deferredToDate
+    /// How a `Decimal` is written. The default, `.string`, round-trips exactly.
+    public var decimalEncodingStrategy: DecimalEncodingStrategy = .string
+
+    public init() {}
+
+    /// A new record of `recordType` named `recordID`, with the fields of the JSON object `json`, which CloudKit
+    /// creates when it is saved.
+    ///
+    /// - Throws: `DecodingError` when `json` is not valid JSON, and `EncodingError.invalidValue` when it is not an
+    ///   object.
+    public func encode(_ json: Data, recordType: CKRecord.RecordType, recordID: CKRecord.ID, schema: JSONSchema) throws -> CKRecord {
+        try encode(json, into: CKRecord(recordType: recordType, recordID: recordID), schema: schema)
+    }
+
+    /// The record CloudKit already has, restored from its `systemFields`, with the fields of the JSON object `json`,
+    /// which CloudKit updates when it is saved.
+    ///
+    /// - Throws: `DecodingError` when `json` is not valid JSON, and `EncodingError.invalidValue` when it is not an
+    ///   object or `systemFields` is not an archived record.
+    public func encode(_ json: Data, systemFields: Data, schema: JSONSchema) throws -> CKRecord {
+        guard let record = CKRecord(systemFields: systemFields) else {
+            throw EncodingError.invalidValue(systemFields, EncodingError.Context(codingPath: [], debugDescription: "The system fields are not an archived record."))
+        }
+        return try encode(json, into: record, schema: schema)
+    }
+}
+
+extension CKRecordEncoder {
+    /// A new record named `recordID` with the fields of `value`, whose record type is `T`'s name, such as `Note`.
+    ///
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when `T` is not a named
+    ///   type that encodes as an object.
+    public func encode<T: Codable>(_ value: T, recordID: CKRecord.ID) throws -> CKRecord {
+        let schema = try JSONSchema(for: T.self)
+        return try encode(JSONEncoder().encode(value), recordType: schema.recordType(of: value), recordID: recordID, schema: schema)
+    }
+
+    /// A new record with the fields of `value` in `zoneID`, whose record type is `T`'s name and whose record name
+    /// is `<type>:<id as JSON>`, the same name a database row of `value` has.
+    ///
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when `T` is not a named
+    ///   type that encodes as an object.
+    public func encode<T: Codable & Identifiable>(_ value: T, in zoneID: CKRecordZone.ID = CKRecordZone.default().zoneID) throws -> CKRecord where T.ID: Encodable {
+        let schema = try JSONSchema(for: T.self)
+        let recordType = try schema.recordType(of: value)
+        let recordID = try CKRecord.ID(type: recordType, id: value.id, zoneID: zoneID)
+        return try encode(JSONEncoder().encode(value), recordType: recordType, recordID: recordID, schema: schema)
+    }
+
+    /// The record CloudKit already has, restored from its `systemFields`, with the fields of `value`.
+    ///
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when the archived record's
+    ///   type is not `T`'s name, or `systemFields` is not an archived record.
+    public func encode<T: Codable>(_ value: T, systemFields: Data) throws -> CKRecord {
+        let schema = try JSONSchema(for: T.self)
+        let record = try encode(JSONEncoder().encode(value), systemFields: systemFields, schema: schema)
+        guard record.recordType == schema.title else {
+            throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "The system fields are for a \(record.recordType), not a \(T.self)."))
+        }
+        return record
+    }
+}
+
+private extension CKRecordEncoder {
+    /// `record` with a field for each key of `json` that has one, and the rest in its `json` field.
+    func encode(_ json: Data, into record: CKRecord, schema: JSONSchema) throws -> CKRecord {
+        guard case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) else {
+            throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "The JSON is not an object."))
+        }
+        let properties = schema.properties ?? [:]
+        var others: JSONRepresentation.Object = []
+        for (key, value) in pairs {
+            if Self.isFieldName(key), let property = properties[key], let field = field(value, as: property) {
+                record[key] = field
+            } else {
+                others.append((key: key, value: value))
+            }
+        }
+        if let text = Self.text(others) { record["json"] = text }
+        return record
+    }
+
+    /// Names CloudKit keeps for a record's own properties, and the `json` field.
+    static let reserved: Set<String> = [
+        "creationDate", "creatorUserRecordID", "json", "lastModifiedUserRecordID", "modificationDate", "modifiedByDevice",
+        "parent", "recordChangeTag", "recordID", "recordName", "recordType", "share",
+    ]
+
+    /// Whether CloudKit accepts `key` as a field name: an ASCII letter, then letters, digits and underscores, at most
+    /// 255 in all, and not a name it keeps for itself.
+    static func isFieldName(_ key: String) -> Bool {
+        guard let first = key.first, first.isASCII, first.isLetter, key.utf8.count <= 255, !reserved.contains(key) else { return false }
+        return key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+    }
+
+    /// `others` as JSON text with sorted keys, or `nil` when there are none.
+    static func text(_ others: JSONRepresentation.Object) -> NSString? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard !others.isEmpty, let data = try? encoder.encode(JSONRepresentation.object(others)) else { return nil }
+        return String(decoding: data, as: UTF8.self) as NSString
+    }
+
+    /// The field for `value` under `schema`, or `nil` when CloudKit has no field type for it.
+    func field(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
+        switch (schema, value) {
+        case (.optional(let wrapped), _):
+            return field(value, as: wrapped)
+        case let (.array(items), .array(elements)), let (.set(items), .array(elements)):
+            let fields = elements.compactMap { scalar($0, as: items) }
+            return fields.count == elements.count ? fields as NSArray : nil
+        default:
+            return scalar(value, as: schema)
+        }
+    }
+
+    /// The field for a single `value` under `schema`, or `nil` when CloudKit has no field type for it.
+    func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
+        switch (schema, value) {
+        case (.boolean, .bool(let flag)):
+            NSNumber(value: Int64(flag ? 1 : 0))
+        case (.integer, .number(let text)):
+            (Int64(text) ?? Double(text).flatMap { Int64(exactly: $0) }).map { NSNumber(value: $0) }
+        case (.number(.some(.date)), .number(let text)) where dateEncodingStrategy == .timestamp:
+            Double(text).map { NSDate(timeIntervalSinceReferenceDate: $0) }
+        case (.number(.some(.decimal)), .number(let text)) where decimalEncodingStrategy == .string:
+            text as NSString
+        case (.number, .number(let text)):
+            Double(text).map { NSNumber(value: $0) }
+        case (.string(_, .some(.base64), _), .string(let text)):
+            Data(base64Encoded: text).map { $0 as NSData }
+        case (.string, .string(let text)):
+            text as NSString
+        default:
+            nil
+        }
+    }
+}
+
+extension JSONSchema {
+    /// An object's schema for each property, by name, or `nil` when it is not an object.
+    var properties: [String: JSONSchema]? {
+        guard case .object(let properties, _) = self else { return nil }
+        return Dictionary(properties.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+private extension JSONSchema {
+    /// The record type of `value`: the name of the type this schema was recorded from.
+    func recordType(of value: some Any) throws -> CKRecord.RecordType {
+        guard let title else {
+            throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "\(type(of: value)) has no name to use as a record type."))
+        }
+        return title
+    }
+}

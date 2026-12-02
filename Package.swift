@@ -32,12 +32,23 @@ let package = Package(
     dependencies: [
         // Until swift-database tags CKRecordEncoder and Row.revert, then `from:` that tag.
         .package(url: "https://github.com/JonathanStorey/swift-database", branch: "main"),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.5.0"),
     ],
     targets: [
         .target(
             name: "SwiftRecords",
             dependencies: [
                 .product(name: "SwiftDatabase", package: "swift-database"),
+                .product(name: "Versioning", package: "swift-versioning"),
+            ],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "SwiftRecordsTests",
+            dependencies: [
+                "SwiftRecords",
+                .product(name: "SwiftDatabase", package: "swift-database"),
+                .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings
         ),
