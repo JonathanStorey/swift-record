@@ -19,7 +19,7 @@ struct CKRecordDifferenceTests {
         let edited = try encoder.encode(Note(id: "1", title: "B", tags: ["x"], note: nil), systemFields: fields)
         let difference = edited.difference(from: base)
         #expect(difference.recordID == base.recordID)
-        #expect(Set(difference.changedKeys()) == ["title", "note"])
+        #expect(Set(difference.allKeys()) == ["title"])
         #expect(difference["title"] as? String == "B")
         #expect(difference["note"] == nil)
     }
@@ -28,6 +28,6 @@ struct CKRecordDifferenceTests {
         let note = Note(id: "1", title: "A", tags: ["x", "y"], note: nil)
         let base = try CKRecordEncoder().encode(note)
         let same = try CKRecordEncoder().encode(note, systemFields: base.systemFields)
-        #expect(same.difference(from: base).changedKeys().isEmpty)
+        #expect(same.difference(from: base).allKeys().isEmpty)
     }
 }

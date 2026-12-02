@@ -97,7 +97,7 @@ struct CKRecordEncoderTests {
         struct Flat: Codable { var id: String }
         let json = try JSONEncoder().encode(Flat(id: "1"))
         let record = try CKRecordEncoder().encode(json, recordType: "Flat", recordID: recordID, schema: try JSONSchema(for: Flat.self))
-        #expect(Set(record.changedKeys()) == ["id"])
+        #expect(Set(record.allKeys()) == ["id"])
     }
 
     @Test func systemFieldsRestoreTheRecordCloudKitHas() throws {

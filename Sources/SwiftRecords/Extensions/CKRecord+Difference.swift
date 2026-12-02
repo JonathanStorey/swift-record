@@ -2,8 +2,8 @@ public import CloudKit
 
 extension CKRecord {
     /// The record that turns `base` into this one: this record's system fields with only the keys whose values
-    /// differ from `base` set, and a key `base` has but this record lacks set to `nil`. Its `changedKeys()` names
-    /// exactly what changed, so saving it sends only those fields.
+    /// differ from `base` set, and a key `base` has but this record lacks set to `nil`, so saving it sends only
+    /// what changed.
     public func difference(from base: CKRecord) -> CKRecord {
         let difference = CKRecord(systemFields: systemFields)
         for key in Set(allKeys()).union(base.allKeys()) {
