@@ -14,4 +14,8 @@ jobs:
       - run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
           swift --version
-      - run: swift build
+      # A test process that dies can still exit 0, so the run must also report that it finished.
+      - run: |
+          set -o pipefail
+          swift test 2>&1 | tee "$RUNNER_TEMP/test.log"
+          grep -q "Test run with .* passed" "$RUNNER_TEMP/test.log"
