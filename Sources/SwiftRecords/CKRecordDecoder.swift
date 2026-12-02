@@ -8,7 +8,7 @@ public import Versioning
 /// Each field reads in its natural form: `Int64` and `Double` as numbers, `String` as a string, `Bytes` as base64
 /// text, Date/Time as seconds since 2001-01-01, so both date strategies read the same, `Asset` as its file's URL, which
 /// an `@Asset` reads and a database copies into its own folder, `Reference` as the target's id, read from its record
-/// name with the target type the schema names, and a list element by element.
+/// name with the target type the schema names, a list of them as a list of ids, leaving out any of another type, and a list element by element.
 /// The `json` field's entries are added for every key without a field, since a field wins.
 ///
 /// The schema settles what a field cannot say for itself: an `Int64` `0` or `1` under `boolean` reads as `false` or
@@ -59,8 +59,11 @@ extension CKRecordDecoder {
 private extension CKRecordDecoder {
     /// The JSON for `field` under `schema`, or `nil` when it has none, such as a location.
     func json(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
-        if let reference = field as? CKRecord.Reference {
-            return schema?.referenceTarget.flatMap { reference.recordID.identifier(for: $0) }
+        if field is CKRecord.Reference || field is [CKRecord.Reference] {
+            guard let target = schema?.referenceTarget else { return nil }
+            if let reference = field as? CKRecord.Reference { return reference.recordID.identifier(for: target) }
+            let references = field as? [CKRecord.Reference] ?? []
+            return .array(references.compactMap { $0.recordID.identifier(for: target) })
         }
         let schema = schema?.unwrapped
         guard let list = field as? NSArray else { return scalar(field, as: schema) }
@@ -94,7 +97,7 @@ private extension CKRecordDecoder {
     }
 }
 
-private extension JSONSchema {
+extension JSONSchema {
     /// The schema without an optional wrapper or annotations.
     var unwrapped: JSONSchema {
         switch self {

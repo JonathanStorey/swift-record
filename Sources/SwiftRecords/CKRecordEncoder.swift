@@ -19,6 +19,7 @@ public import Versioning
 /// | `array` or `set` of any of the above | a list of that type |
 /// | an `@Asset`, a string marked `x-asset` | `Asset`, a `CKAsset` of its file |
 /// | a `@Reference`, an id marked `x-reference` | `Reference` to the target's record in the same zone |
+/// | a `@References`, a list of ids marked `x-reference` | a list of `Reference`, in order |
 ///
 /// A reference names the record `<target type>:<id as JSON>`, as every record is named, in the zone of the record
 /// holding it, and takes the action `.deleteSelf` when its schema is marked `x-delete-self`, or `.none` otherwise.
@@ -154,8 +155,15 @@ private extension CKRecordEncoder {
     /// The field for `value` under `schema`, or `nil` when CloudKit has no field type for it.
     func field(_ value: JSONRepresentation, as schema: JSONSchema, in zoneID: CKRecordZone.ID) -> (any CKRecordValue)? {
         if let target = schema.referenceTarget {
-            guard value != .null, let recordID = try? CKRecord.ID(type: target, id: value, zoneID: zoneID) else { return nil }
-            return CKRecord.Reference(recordID: recordID, action: schema.annotations.contains(.keyword("delete-self")) ? .deleteSelf : .none)
+            let action: CKRecord.ReferenceAction = schema.annotations.contains(.keyword("delete-self")) ? .deleteSelf : .none
+            func reference(_ id: JSONRepresentation) -> CKRecord.Reference? {
+                guard id != .null, let recordID = try? CKRecord.ID(type: target, id: id, zoneID: zoneID) else { return nil }
+                return CKRecord.Reference(recordID: recordID, action: action)
+            }
+            guard schema.items != nil else { return reference(value) }
+            guard case .array(let ids) = value, !ids.isEmpty else { return nil }
+            let references = ids.compactMap(reference)
+            return references.count == ids.count ? references as NSArray : nil
         }
         switch (schema, value) {
         case (_, .string(let text)) where schema.isAsset:
