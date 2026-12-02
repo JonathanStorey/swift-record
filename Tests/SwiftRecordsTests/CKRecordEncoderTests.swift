@@ -123,12 +123,3 @@ struct CKRecordEncoderTests {
     }
 }
 
-extension CKRecord {
-    /// The record's system fields, as a server keeps them.
-    var systemFields: Data {
-        let coder = NSKeyedArchiver(requiringSecureCoding: true)
-        encodeSystemFields(with: coder)
-        coder.finishEncoding()
-        return coder.encodedData
-    }
-}
