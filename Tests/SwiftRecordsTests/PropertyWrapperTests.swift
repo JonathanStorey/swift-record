@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 @testable import SwiftRecords
 import Testing
