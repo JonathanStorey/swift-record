@@ -12,7 +12,6 @@ This package is a skeleton. The `CKRecord` and `CKSyncEngine` code moves here fr
 ## Requirements
 
 - [swift-database](https://github.com/JonathanStorey/swift-database), which it imports as `SwiftDatabase`
-
 - Swift 6.3 (Xcode 26.4 or later)
 - macOS, iOS, tvOS, watchOS and visionOS 26
 
