@@ -23,6 +23,9 @@ public import Versioning
 ///
 /// A reference names the record `<target type>:<id as JSON>`, as every record is named, in the zone of the record
 /// holding it, and takes the action `.deleteSelf` when its schema is marked `x-delete-self`, or `.none` otherwise.
+/// A reference marked `x-parent`, a `@Reference(to:_:)` with `.parent`, also sets the record's `parent`, so CloudKit
+/// shares the record with its parent. A record has at most one parent, and a list cannot be one, so a schema with two,
+/// or a `@References` marked `x-parent`, throws.
 /// Only a top-level `@Asset` or `@Reference` can be sent as a file or a reference, so a schema with one anywhere
 /// deeper throws.
 ///
@@ -123,6 +126,10 @@ private extension CKRecordEncoder {
         where schema.json.count(of: "x-" + keyword) != properties.values.count(where: { $0.annotations.contains(.keyword(keyword)) }) {
             throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type") has a \(wrapper) below its top level. Only a top-level property can hold one."))
         }
+        let parents = properties.filter { $0.value.annotations.contains(.keyword("parent")) }
+        guard parents.count <= 1, parents.values.allSatisfy({ $0.items == nil }) else {
+            throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type") has more than one parent, or a list marked as one. A record has at most one parent reference."))
+        }
         var others: JSONRepresentation.Object = []
         for (key, value) in pairs {
             if Self.isFieldName(key), let property = properties[key], let field = field(value, as: property, in: record.recordID.zoneID) {
@@ -132,6 +139,9 @@ private extension CKRecordEncoder {
             }
         }
         if let text = Self.text(others) { record["json"] = text }
+        if let key = parents.keys.first {
+            record.parent = (record[key] as? CKRecord.Reference).map { CKRecord.Reference(recordID: $0.recordID, action: .none) }
+        }
         if clearing {
             for key in properties.keys.filter(Self.isFieldName) + ["json"] where record.object(forKey: key) == nil {
                 record.setObject(nil, forKey: key)
