@@ -24,6 +24,21 @@ struct CKRecordDifferenceTests {
         #expect(difference["note"] == nil)
     }
 
+    @Test func aRecordFromSystemFieldsClearsWhatWasRemoved() throws {
+        let encoder = CKRecordEncoder()
+        let base = try encoder.encode(Note(id: "1", title: "A", tags: ["x"], note: "n"))
+        let edited = try encoder.encode(Note(id: "1", title: "A", tags: ["x"], note: nil), systemFields: base.systemFields)
+        #expect(edited.changedKeys().contains("note"), "Saving sends the removal.")
+        #expect(edited["note"] == nil)
+        #expect(edited.changedKeys().contains("json"), "An empty json field is cleared too.")
+        #expect(edited["title"] as? String == "A")
+    }
+
+    @Test func aNewRecordSetsOnlyWhatItHas() throws {
+        let record = try CKRecordEncoder().encode(Note(id: "1", title: "A", tags: ["x"], note: nil))
+        #expect(!record.changedKeys().contains("note"))
+    }
+
     @Test func equalRecordsHaveNoDifference() throws {
         let note = Note(id: "1", title: "A", tags: ["x", "y"], note: nil)
         let base = try CKRecordEncoder().encode(note)

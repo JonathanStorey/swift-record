@@ -65,10 +65,13 @@ public struct CKRecordEncoder: Sendable {
     /// The record CloudKit already has, restored from its `systemFields`, with the fields of the JSON object `json`,
     /// which CloudKit updates when it is saved.
     ///
+    /// Every field the schema declares that `json` leaves without a value, such as a property now `nil`, is set to
+    /// `nil`, and so is the `json` field when nothing goes in it, so saving the record clears what was removed.
+    ///
     /// - Throws: `DecodingError` when `json` is not valid JSON, and `EncodingError.invalidValue` when it is not an
     ///   object.
     public func encode(_ json: Data, systemFields: CKRecord.SystemFields, schema: JSONSchema) throws -> CKRecord {
-        try encode(json, into: CKRecord(systemFields: systemFields), schema: schema)
+        try encode(json, into: CKRecord(systemFields: systemFields), schema: schema, clearing: true)
     }
 }
 
@@ -109,8 +112,9 @@ extension CKRecordEncoder {
 }
 
 private extension CKRecordEncoder {
-    /// `record` with a field for each key of `json` that has one, and the rest in its `json` field.
-    func encode(_ json: Data, into record: CKRecord, schema: JSONSchema) throws -> CKRecord {
+    /// `record` with a field for each key of `json` that has one, and the rest in its `json` field. When `clearing`,
+    /// each declared field left without a value, and the `json` field when empty, is set to `nil`.
+    func encode(_ json: Data, into record: CKRecord, schema: JSONSchema, clearing: Bool = false) throws -> CKRecord {
         guard case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) else {
             throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "The JSON is not an object."))
         }
@@ -128,6 +132,11 @@ private extension CKRecordEncoder {
             }
         }
         if let text = Self.text(others) { record["json"] = text }
+        if clearing {
+            for key in properties.keys.filter(Self.isFieldName) + ["json"] where record.object(forKey: key) == nil {
+                record.setObject(nil, forKey: key)
+            }
+        }
         return record
     }
 
