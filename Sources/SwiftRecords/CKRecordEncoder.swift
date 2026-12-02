@@ -61,7 +61,7 @@ public struct CKRecordEncoder: Sendable {
     ///   object or `systemFields` is not an archived record.
     public func encode(_ json: Data, systemFields: Data, schema: JSONSchema) throws -> CKRecord {
         guard let record = CKRecord(systemFields: systemFields) else {
-            throw EncodingError.invalidValue(systemFields, .init(codingPath: [], debugDescription: "The system fields are not an archived record."))
+            throw EncodingError.invalidValue(systemFields, EncodingError.Context(codingPath: [], debugDescription: "The system fields are not an archived record."))
         }
         return try encode(json, into: record, schema: schema)
     }
@@ -71,7 +71,7 @@ private extension CKRecordEncoder {
     /// `record` with a field for each key of `json` that has one, and the rest in its `json` field.
     func encode(_ json: Data, into record: CKRecord, schema: JSONSchema) throws -> CKRecord {
         guard case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) else {
-            throw EncodingError.invalidValue(json, .init(codingPath: [], debugDescription: "The JSON is not an object."))
+            throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "The JSON is not an object."))
         }
         let properties = schema.properties ?? [:]
         var others: JSONRepresentation.Object = []
