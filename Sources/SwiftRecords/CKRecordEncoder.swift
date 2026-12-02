@@ -67,6 +67,42 @@ public struct CKRecordEncoder: Sendable {
     }
 }
 
+extension CKRecordEncoder {
+    /// A new record named `recordID` with the fields of `value`, whose record type is `T`'s name, such as `Note`.
+    ///
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when `T` is not a named
+    ///   type that encodes as an object.
+    public func encode<T: Codable>(_ value: T, recordID: CKRecord.ID) throws -> CKRecord {
+        let schema = try JSONSchema(for: T.self)
+        return try encode(JSONEncoder().encode(value), recordType: schema.recordType(of: value), recordID: recordID, schema: schema)
+    }
+
+    /// A new record with the fields of `value` in `zoneID`, whose record type is `T`'s name and whose record name
+    /// is `<type>:<id as JSON>`, the same name a database row of `value` has.
+    ///
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when `T` is not a named
+    ///   type that encodes as an object.
+    public func encode<T: Codable & Identifiable>(_ value: T, in zoneID: CKRecordZone.ID = CKRecordZone.default().zoneID) throws -> CKRecord where T.ID: Encodable {
+        let schema = try JSONSchema(for: T.self)
+        let recordType = try schema.recordType(of: value)
+        let recordID = try CKRecord.ID(type: recordType, id: value.id, zoneID: zoneID)
+        return try encode(JSONEncoder().encode(value), recordType: recordType, recordID: recordID, schema: schema)
+    }
+
+    /// The record CloudKit already has, restored from its `systemFields`, with the fields of `value`.
+    ///
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when the archived record's
+    ///   type is not `T`'s name, or `systemFields` is not an archived record.
+    public func encode<T: Codable>(_ value: T, systemFields: Data) throws -> CKRecord {
+        let schema = try JSONSchema(for: T.self)
+        let record = try encode(JSONEncoder().encode(value), systemFields: systemFields, schema: schema)
+        guard record.recordType == schema.title else {
+            throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "The system fields are for a \(record.recordType), not a \(T.self)."))
+        }
+        return record
+    }
+}
+
 private extension CKRecordEncoder {
     /// `record` with a field for each key of `json` that has one, and the rest in its `json` field.
     func encode(_ json: Data, into record: CKRecord, schema: JSONSchema) throws -> CKRecord {
@@ -148,5 +184,15 @@ extension JSONSchema {
     var properties: [String: JSONSchema]? {
         guard case .object(let properties, _) = self else { return nil }
         return Dictionary(properties.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+private extension JSONSchema {
+    /// The record type of `value`: the name of the type this schema was recorded from.
+    func recordType(of value: some Any) throws -> CKRecord.RecordType {
+        guard let title else {
+            throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "\(type(of: value)) has no name to use as a record type."))
+        }
+        return title
     }
 }

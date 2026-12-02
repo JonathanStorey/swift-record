@@ -121,5 +121,31 @@ struct CKRecordEncoderTests {
             try encoder.encode(Data("{}".utf8), systemFields: Data([1, 2, 3]), schema: schema)
         }
     }
-}
 
+    @Test func aValueNamesItsRecordTypeFromItsType() throws {
+        let record = try CKRecordEncoder().encode(item, recordID: recordID)
+        #expect(record.recordType == "Item")
+        #expect(record.recordID == recordID)
+        #expect(record["title"] as? String == "A")
+    }
+
+    @Test func anIdentifiableValueNamesItsRecordFromItsID() throws {
+        struct Pair: Hashable, Codable { var b: Int; var a: Int }
+        struct Keyed: Codable, Identifiable { var id: Pair; var title: String }
+        let zone = CKRecordZone.ID(zoneName: "Work", ownerName: CKCurrentUserDefaultName)
+        let record = try CKRecordEncoder().encode(Keyed(id: Pair(b: 2, a: 1), title: "A"), in: zone)
+        #expect(record.recordType == "Keyed")
+        #expect(record.recordID == CKRecord.ID(recordName: #"Keyed:{"a":1,"b":2}"#, zoneID: zone), "The ID is JSON with sorted keys.")
+    }
+
+    @Test func aValueChecksTheTypeOfItsSystemFields() throws {
+        let item = CKRecord(recordType: "Item", recordID: recordID)
+        #expect(try CKRecordEncoder().encode(self.item, systemFields: item.systemFields)["title"] as? String == "A")
+        let other = CKRecord(recordType: "Other", recordID: recordID)
+        #expect(throws: EncodingError.self) { try CKRecordEncoder().encode(self.item, systemFields: other.systemFields) }
+    }
+
+    @Test func aValueWithoutANameThrows() {
+        #expect(throws: EncodingError.self) { try CKRecordEncoder().encode([1, 2], recordID: recordID) }
+    }
+}

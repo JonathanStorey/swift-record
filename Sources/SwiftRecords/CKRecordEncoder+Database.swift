@@ -16,17 +16,7 @@ extension CKRecordEncoder {
         if let tag = row.tag {
             return try encode(json, systemFields: tag, schema: schema)
         }
-        return try encode(json, recordType: row.id.type, recordID: CKRecord.ID(row.id, zoneID: zoneID), schema: schema)
-    }
-}
-
-extension CKRecord.ID {
-    /// The ID of the record that holds the value `id` names, in `zoneID`, named `<type>:<id as JSON>` with sorted
-    /// keys, since record names are unique across every record type in a zone.
-    convenience init<Server: SyncableServer>(_ id: Database<Server>.Row.ID, zoneID: CKRecordZone.ID) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
-        self.init(recordName: "\(id.type):\(json)", zoneID: zoneID)
+        let recordID = try CKRecord.ID(type: row.id.type, id: row.id.id, zoneID: zoneID)
+        return try encode(json, recordType: row.id.type, recordID: recordID, schema: schema)
     }
 }

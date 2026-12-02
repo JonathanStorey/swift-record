@@ -33,12 +33,6 @@ struct CKRecordEncoderDatabaseTests {
         #expect(record["title"] as? String == "T")
     }
 
-    @Test func anObjectIDIsNamedWithSortedKeys() {
-        struct Key: Hashable, Codable { var b: Int; var a: Int }
-        let id = CKRecord.ID(Row.ID(type: "Pair", id: Key(b: 2, a: 1), zone: nil), zoneID: zone)
-        #expect(id.recordName == #"Pair:{"a":1,"b":2}"#)
-    }
-
     @Test func aRemovalThrows() {
         let removal = Row(id: Row.ID(type: "Note", id: "1", zone: nil), json: nil, tag: nil)
         #expect(throws: EncodingError.self) { try CKRecordEncoder().encode(removal, schema: try schema()) }
