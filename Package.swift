@@ -30,8 +30,8 @@ let package = Package(
         .library(name: "SwiftRecords", targets: ["SwiftRecords"]),
     ],
     dependencies: [
-        // Until swift-database #5 (CKRecordEncoder and Row.revert) merges and is tagged, then `from:` that tag.
-        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "claude/project-thread-6gh4gj"),
+        // Until swift-database tags CKRecordEncoder and Row.revert, then `from:` that tag.
+        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "main"),
     ],
     targets: [
         .target(
