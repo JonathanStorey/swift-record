@@ -7,13 +7,14 @@ public import Versioning
 ///
 /// Each field reads in its natural form: `Int64` and `Double` as numbers, `String` as a string, `Bytes` as base64
 /// text, Date/Time as seconds since 2001-01-01, so both date strategies read the same, `Asset` as its file's URL, which
-/// an `@Asset` reads and a database copies into its own folder, and a list element by element.
+/// an `@Asset` reads and a database copies into its own folder, `Reference` as the target's id, read from its record
+/// name with the target type the schema names, and a list element by element.
 /// The `json` field's entries are added for every key without a field, since a field wins.
 ///
 /// The schema settles what a field cannot say for itself: an `Int64` `0` or `1` under `boolean` reads as `false` or
 /// `true`, and a `String` under `number(format: .decimal)` reads as its exact number. Nothing else is checked against
-/// the schema, so a field of another type, such as another version's, is read as it is. System fields, references
-/// and locations are not read.
+/// the schema, so a field of another type, such as another version's, is read as it is, except a reference, which
+/// is read only when its record name is one of the target type's. System fields and locations are not read.
 public struct CKRecordDecoder: Sendable {
     public init() {}
 
@@ -56,8 +57,11 @@ extension CKRecordDecoder {
 }
 
 private extension CKRecordDecoder {
-    /// The JSON for `field` under `schema`, or `nil` when it has none, such as a reference.
+    /// The JSON for `field` under `schema`, or `nil` when it has none, such as a location.
     func json(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
+        if let reference = field as? CKRecord.Reference {
+            return schema?.referenceTarget.flatMap { reference.recordID.identifier(for: $0) }
+        }
         let schema = schema?.unwrapped
         guard let list = field as? NSArray else { return scalar(field, as: schema) }
         let items = schema?.items
