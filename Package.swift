@@ -29,10 +29,17 @@ let package = Package(
     products: [
         .library(name: "SwiftRecords", targets: ["SwiftRecords"]),
     ],
+    dependencies: [
+        // Until swift-database #5 (CKRecordEncoder and Row.revert) merges and is tagged, then `from:` that tag.
+        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "claude/project-thread-6gh4gj"),
+    ],
     targets: [
         // Empty where CloudKit is unavailable, such as on Linux.
         .target(
             name: "SwiftRecords",
+            dependencies: [
+                .product(name: "SwiftDatabase", package: "swift-database"),
+            ],
             swiftSettings: swiftSettings
         ),
     ]

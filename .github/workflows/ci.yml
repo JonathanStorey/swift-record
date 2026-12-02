@@ -12,6 +12,8 @@ jobs:
     container: swift:6.4
     steps:
       - uses: actions/checkout@v4
+      # SwiftDatabase links the system SQLite.
+      - run: apt-get update && apt-get install -y libsqlite3-dev
       - run: swift build
 
   macos:
