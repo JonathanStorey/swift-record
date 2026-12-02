@@ -34,7 +34,6 @@ let package = Package(
         .package(url: "https://github.com/JonathanStorey/swift-database", branch: "claude/project-thread-6gh4gj"),
     ],
     targets: [
-        // Empty where CloudKit is unavailable, such as on Linux.
         .target(
             name: "SwiftRecords",
             dependencies: [

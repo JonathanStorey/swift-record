@@ -6,16 +6,6 @@ on:
   pull_request:
 
 jobs:
-  # Builds the module without CloudKit, where it is empty.
-  linux:
-    runs-on: ubuntu-latest
-    container: swift:6.4
-    steps:
-      - uses: actions/checkout@v4
-      # SwiftDatabase links the system SQLite.
-      - run: apt-get update && apt-get install -y libsqlite3-dev
-      - run: swift build
-
   macos:
     runs-on: macos-26
     steps:

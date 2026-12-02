@@ -15,4 +15,4 @@ This package is a skeleton. The `CKRecord` and `CKSyncEngine` code moves here fr
 - Swift 6.3 (Xcode 26.4 or later)
 - macOS, iOS, tvOS, watchOS and visionOS 26
 
-The module builds everywhere, and is empty where CloudKit is unavailable, such as on Linux.
+It builds only on Apple platforms, since it needs CloudKit.
