@@ -58,12 +58,9 @@ public struct CKRecordEncoder: Sendable {
     /// which CloudKit updates when it is saved.
     ///
     /// - Throws: `DecodingError` when `json` is not valid JSON, and `EncodingError.invalidValue` when it is not an
-    ///   object or `systemFields` is not an archived record.
-    public func encode(_ json: Data, systemFields: Data, schema: JSONSchema) throws -> CKRecord {
-        guard let record = CKRecord(systemFields: systemFields) else {
-            throw EncodingError.invalidValue(systemFields, EncodingError.Context(codingPath: [], debugDescription: "The system fields are not an archived record."))
-        }
-        return try encode(json, into: record, schema: schema)
+    ///   object.
+    public func encode(_ json: Data, systemFields: CKRecord.SystemFields, schema: JSONSchema) throws -> CKRecord {
+        try encode(json, into: CKRecord(systemFields: systemFields), schema: schema)
     }
 }
 
@@ -91,9 +88,9 @@ extension CKRecordEncoder {
 
     /// The record CloudKit already has, restored from its `systemFields`, with the fields of `value`.
     ///
-    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when the archived record's
-    ///   type is not `T`'s name, or `systemFields` is not an archived record.
-    public func encode<T: Codable>(_ value: T, systemFields: Data) throws -> CKRecord {
+    /// - Throws: `DecodingError` when `T` has no schema, and `EncodingError.invalidValue` when the record's type is
+    ///   not `T`'s name.
+    public func encode<T: Codable>(_ value: T, systemFields: CKRecord.SystemFields) throws -> CKRecord {
         let schema = try JSONSchema(for: T.self)
         let record = try encode(JSONEncoder().encode(value), systemFields: systemFields, schema: schema)
         guard record.recordType == schema.title else {

@@ -117,9 +117,6 @@ struct CKRecordEncoderTests {
         #expect(throws: EncodingError.self) {
             try encoder.encode(Data("[1]".utf8), recordType: "Item", recordID: recordID, schema: schema)
         }
-        #expect(throws: EncodingError.self) {
-            try encoder.encode(Data("{}".utf8), systemFields: Data([1, 2, 3]), schema: schema)
-        }
     }
 
     @Test func aValueNamesItsRecordTypeFromItsType() throws {
@@ -147,5 +144,15 @@ struct CKRecordEncoderTests {
 
     @Test func aValueWithoutANameThrows() {
         #expect(throws: EncodingError.self) { try CKRecordEncoder().encode([1, 2], recordID: recordID) }
+    }
+
+    @Test func systemFieldsCheckTheirArchive() throws {
+        #expect(CKRecord.SystemFields(Data([1, 2, 3])) == nil)
+        let server = CKRecord(recordType: "Item", recordID: recordID)
+        let fields = try #require(CKRecord.SystemFields(server.systemFields.data))
+        #expect(CKRecord(systemFields: fields).recordID == recordID)
+        let stored = try JSONDecoder().decode(CKRecord.SystemFields.self, from: JSONEncoder().encode(fields))
+        #expect(stored == fields)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(CKRecord.SystemFields.self, from: Data(#""AQID""#.utf8)) }
     }
 }
