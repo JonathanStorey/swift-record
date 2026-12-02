@@ -47,6 +47,7 @@ let package = Package(
             name: "SwiftRecordsTests",
             dependencies: [
                 "SwiftRecords",
+                .product(name: "SwiftDatabase", package: "swift-database"),
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings
