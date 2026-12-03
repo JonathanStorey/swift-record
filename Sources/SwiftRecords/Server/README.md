@@ -356,8 +356,7 @@ consistent with each other across values, zones, devices and processes.
 - **Moving a note away from a folder another device removes.** When this device moves a note that deletes itself
   with its folder to another folder, while another device removes its old folder, the order decides. If the
   removals arrive first, the note is deleted here, since CloudKit's cascade already deleted its record. If the move
-  is sent first, it meets `unknownItem`, and
-  the note is saved again as new, in its new folder.
+  is sent first, it meets `unknownItem`, and the note is saved again as new, in its new folder.
 
 ### Changes the server makes itself
 
