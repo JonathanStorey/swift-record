@@ -41,6 +41,9 @@ what to send, so the engines are handed them again at each start, and at most a 
 with the server's record and sends again. Signing out or switching accounts removes everything, a zone removed on the
 server is removed here, and after an encrypted-data reset every value is sent again.
 
+[Sync scenarios](Sources/SwiftRecords/Server/README.md) walks through what happens in each case, from accounts and
+conflicts to CloudKit's errors, sharing and app versions.
+
 The app needs the iCloud capability with CloudKit, the Remote notifications background mode, and `CKSharingSupported`
 in its Info.plist. CI compiles the server and tests its record mapping and a round trip through an in-memory cloud,
 since the engines need a signed-in device.
