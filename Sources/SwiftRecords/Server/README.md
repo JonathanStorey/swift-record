@@ -459,17 +459,18 @@ refused change to try again.
 - **A newer version stops using a property.** The key stays in the stored JSON and on the record, so older versions
   still read it.\
   **Grade: A.**
-- **A newer version adds an enum case.** An older app's schema lists the cases it knows, so a value with a new case
-  does not fit it. The value reads as missing in that app, and an insert over it is ignored and logged, so the older
-  app never writes its own shape over the newer value. Others have lost data when an older app decoded an unknown
-  case as `nil` and saved that back. The older app's user, though, sees the value vanish and their edit to it
-  dropped without a word.\
-  **Grade: B.** *Recommendation:* tell the app when an insert is ignored for this reason, such as with an error from
-  `transaction`, so it can ask the user to update.
-- **A newer version changes a property's type.** The older app cannot read the value, so it reads as missing there,
-  and a value it sent is replaced by the server's. CloudKit fixes a field's type once it exists, so a new type needs
-  a new property name.\
-  **Grade: B.** *Recommendation:* the same as for a new enum case.
+- **A newer version adds an enum case.** An older app's schema lists the cases it knows, so a key with a new case
+  does not fit it, and the value reads as missing in that app. The key belongs to the version that wrote it: an
+  insert over the value keeps it as synced and saves and sends the rest, and a fetched value keeps the server's key
+  while the rest merges with local edits. So the older app never writes its own shape over the newer case, and the
+  user's edit to anything else is kept. Others have lost data when an older app decoded an unknown case as `nil` and
+  saved that back. Here that cannot happen, so an enum may even decode unknown cases as a fallback, and the older app
+  then shows the value too.\
+  **Grade: A.**
+- **A newer version changes a property's type.** The key reads as another version's in the older app, so the value
+  reads as missing there, and the key keeps the server's value on every save and merge while the rest of the value
+  syncs as usual. CloudKit fixes a field's type once it exists, so a new type needs a new property name anyway.\
+  **Grade: A.**
 - **A newer version adds a required property.** An older value lacks the key, which marks it as an older version's,
   so it merges with local changes and an insert over it is saved. `fetch` fills the key with an empty value of a kind
   `Database.defaults` names, `false`, `0`, `""`, `[]` or `[:]` from the start, or with the type's own default when it
@@ -737,9 +738,7 @@ what the user may do are the server's own methods.
 
 ### The database
 
-1. **Tell the app when an insert is ignored** because the stored value is a newer version's. A newer version adds
-   an enum case, or changes a property's type (B).
-2. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
+1. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
 
 ### swift-record
 
