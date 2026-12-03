@@ -204,8 +204,9 @@ sorted into the protocol, the database and swift-record.
   is refused once with `invalidArguments`. Its error is saved in its row, it appears in `status.failures`, and it is
   removed from the engine. It is tried again when the app saves it again, or at the next launch. Two parents is a
   mistake in the type, which shows only when a value is sent. Point-Free checks its schema when its engine starts.\
-  **Grade: B.** *Recommendation:* check each registered type's schema when the server starts, and report a type with
-  two parents, or an `@Asset` or `@Reference` below its top level, before any value is sent.
+  **Grade: B.** *Recommendation:* refuse a type with two parents, or an `@Asset` or `@Reference` below its top
+  level, in `CKRecordServer.schema(for:)`, so `Database.init` fails while the app is being written, before any value
+  is sent.
 - **A record over 1 MB.** CloudKit refuses a record over 1 MB with `limitExceeded`. When that record was sent alone,
   it is refused like any other value, rather than sent again forever. Keep large data in an `@Asset`, which is a
   file and does not count toward the limit. Each launch still uploads the oversized record once more, only to be
@@ -327,7 +328,7 @@ This table shows how the server answers each one.
 | `unknownItem` on a save | The record was deleted since its tag | Sends the value again as new. | A |
 | `unknownItem` on a deletion | The record is already gone | Confirms the deletion. | A |
 | `zoneNotFound` with `CKErrorUserDidResetEncryptedDataKey` in the user's own zone | The user reset their encrypted data, which deleted the zone | Moves every base in the zone to nothing, saves the zone, and sends each value again as new. | A |
-| `zoneNotFound` on a new record in the user's own zone | The zone was never created, was removed on another device, or cannot be created | Saves the zone, then sends the value again. | D. *Recommendation:* refuse the zone's values once its save fails for good, so a zone CloudKit will not create is not tried forever. See [Zones](#zones). |
+| `zoneNotFound` on a new record in the user's own zone | The zone was never created, was removed on another device, or cannot be created | Saves the zone, then sends the value again. | D. *Recommendation:* check zone names with a `precondition` in `ZoneID.init(name:owner:)`, so a zone CloudKit will not create never reaches CloudKit to be tried forever. See [Zones](#zones). |
 | `zoneNotFound` or `userDeletedZone` otherwise | The zone was deleted, or is no longer shared with the user | Deletes the zone's values here. | A |
 | `permissionFailure` in a shared zone | The user can only read the zone | Reverts the change, and reports it in `status.failures`. | B. *Recommendation:* see [Sharing](#sharing). |
 | `referenceViolation` | The record's `parent` does not exist | Refuses it. | C. *Recommendation:* send parents first, and treat a missing parent that synced as removed. See [Sending local changes](#sending-local-changes) and [References across devices](#references-across-devices). |
@@ -384,8 +385,13 @@ refused change to try again.
 - **A zone CloudKit will not create.** A zone name must be ASCII and at most 255 characters, so a zone named from
   what a user typed, such as `"Café"`, cannot be created. Each of its values then meets `zoneNotFound` as a new
   record, which saves the zone again, and the engine sends again and again.\
-  **Grade: D.** *Recommendation:* refuse a zone's values once its save fails for a reason that retrying will not fix,
-  and report the zone in `status.error`.
+  **Grade: D.** *Recommendation:* check the name with a `precondition` in `ZoneID.init(name:owner:)`, and make `name`
+  and `owner` constants so nothing skips it. A bad name then stops the app where it is made, while the app is being
+  written. Name a zone by an identifier, such as a UUID's text, and keep what the user typed in a value.
+- **A zone named like the default zone.** The app names the user's default zone `nil`, which the server saves as
+  the zone `SwiftDatabase`. `ZoneID(name: "SwiftDatabase")` names that same CloudKit zone, but each record fetched
+  from it comes back in the default zone, so one record can become two values here, one under each name.\
+  **Grade: C.** *Recommendation:* refuse that name without an owner in the same `precondition`.
 - **Wiping data only here.** There is no local-only wipe for the app. Deleting the database file loses nothing on the
   server, so a fresh database fetches it all back. Others have been surprised by this. To remove data everywhere,
   delete the values or the zone.\
@@ -490,17 +496,22 @@ consistent with each other across values, zones, devices and processes.
   schema here and one record type in CloudKit, without a warning.\
   **Grade: C.** *Recommendation:* check the registered types' names when the database opens, and throw on a
   duplicate, as Point-Free checks its tables when its engine starts.
-- **A generic type.** `Box<Int>` names its records `Box<Int>`. Apple's documentation sets no rules for record type
-  names, and a name with angle brackets is untested.\
-  **Grade: C.** *Recommendation:* in the same check, throw on a type name that is not letters, digits and
-  underscores.
+- **A generic type.** `Box<Int>` names its records `Box<Int>`. The database stores its values under that name
+  without trouble, but Apple's documentation sets no rules for record type names, and a name with angle brackets is
+  untested, so CloudKit may refuse every value of the type.\
+  **Grade: C.** *Recommendation:* refuse the type in `CKRecordServer.schema(for:)` as the database opens, along with
+  any type name that is not letters, digits and underscores, or that starts with an underscore. The database keeps
+  accepting it, since only CloudKit cares.
 - **Record names are ASCII, at most 255 characters, and never start with an underscore.** A record name is
   `<type>:<id as JSON>`. An `Int` or `UUID` id always fits. A `String` id with a character outside ASCII, such as
   `"café"`, or a very long one, makes a name CloudKit does not accept, so its value is refused, then tried again at
   each launch, and never syncs. So is every value of a type whose name starts with an underscore. Point-Free
   refuses such a write in the database, with an error the app can catch.\
   **Grade: D.** *Recommendation:* write each character outside ASCII in the record name as a JSON `\u` escape, which
-  keeps the name valid JSON that decodes to the same id. A name still over 255 characters is refused, as now.
+  keeps the name valid JSON that decodes to the same id, and changes no name that works today. A name still over
+  255 characters throws in `CKRecord.ID(type:id:zoneID:)`, which the encoder and the server share, and the server
+  refuses that value rather than skip it, as it does now, so it shows in `status.failures`. A type whose name starts
+  with an underscore is refused in `schema(for:)`.
 - **The same id in two zones is two values.** A row's identity is its type, its id and its zone, as a record's is.
   Inserting a value into a second zone copies it, and the copies sync and merge apart from then on.\
   **Grade: A.**
@@ -697,14 +708,21 @@ These follow values in the cloud that reference each other with a mix of `.delet
 
 Every grade below A, sorted by where its fix belongs, so the work can go from the ground up: the `SyncableServer`
 protocol and the session it hands a server, then the database, then swift-record. Within each layer the list runs
-from what most protects the user's data, and is hardest to change later, to the least. None of these is built yet.
+from what most protects the user's data, and is hardest to change later, to the least. Only the first protocol item
+is built so far.
 
 ### The SyncableServer protocol and its session
 
-1. **Let a server tell the database which zones are read-only.** The database could then refuse a write to such a
+The database accepts any type, zone and id that it can store, and each server refuses what it cannot sync, so name
+checks belong to swift-record, not to the protocol.
+
+1. **Let a server describe each type as the database opens, and refuse a type it can never sync.** Built as
+   `schema(for:)`, with an associated `Schema` that defaults to `JSONSchema`. It is how swift-record's item 11
+   refuses a type before any value is sent.
+2. **Let a server tell the database which zones are read-only.** The database could then refuse a write to such a
    zone before it is saved, rather than show it and revert it. This belongs with the next look at sharing.
    [A read-only participant edits](#sharing) (B).
-2. **Let a server ask whether a zone holds values that once synced.** The server could then tell a zone another
+3. **Let a server ask whether a zone holds values that once synced.** The server could then tell a zone another
    device removed from one that was never created.
    [A new value saved into a zone another device removed](#races-between-devices) (B).
 
@@ -712,8 +730,8 @@ from what most protects the user's data, and is hardest to change later, to the 
 
 1. **Fill in a missing key with a default, such as with `@Default`.** A newer version adds a required property (D),
    under [App versions and schemas](#app-versions-and-schemas).
-2. **Check the registered types' names when the database opens.** Duplicate and generic type names (C), under
-   [Names and identity](#names-and-identity).
+2. **Check the registered types' names when the database opens.** Duplicate type names (C), under
+   [Names and identity](#names-and-identity). A generic name is the server's to refuse.
 3. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
    one. New references to a value another device removed (C), under
    [Mixed reference actions](#mixed-reference-actions).
@@ -730,8 +748,10 @@ from what most protects the user's data, and is hardest to change later, to the 
 3. **Send every reference with CloudKit's `.none` action.** More than 750 `.deleteSelf` references (D), a
    `.deleteSelf` cycle (C), and CloudKit's own cascade (B), under
    [References across devices](#references-across-devices).
-4. **Escape record names outside ASCII, and refuse a zone CloudKit will not create.** Record names (D) under
-   [Names and identity](#names-and-identity), and a zone CloudKit will not create (D) under [Zones](#zones).
+4. **Escape record names outside ASCII, and check zone names where they are made.** Throw past 255 characters in
+   `CKRecord.ID(type:id:zoneID:)` and refuse that value rather than skip it, and check each zone name with a
+   `precondition` in `ZoneID.init(name:owner:)`. Record names (D) under [Names and identity](#names-and-identity),
+   and a zone CloudKit will not create (D) and a zone named like the default zone (C) under [Zones](#zones).
 5. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, who changed
    what, and new references to a value another device removed (C).
 6. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
@@ -742,7 +762,9 @@ from what most protects the user's data, and is hardest to change later, to the 
 9. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
    cannot be read (C) and a record that is not a value (B).
 10. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
-11. **Check for two parents when the server starts.** A value that cannot be made into a record (B).
+11. **Refuse a type CloudKit cannot hold in `schema(for:)`:** two parents, an `@Asset` or `@Reference` below the
+    top level, and a generic or other unusual type name. A value that cannot be made into a record (B) and a generic
+    type (C).
 12. **Test empty lists, and removing a zone then saving into it, on a device.** Emptying a list (C) and removing a
     zone, then saving into it before the removal is sent (C).
 13. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
