@@ -507,9 +507,9 @@ consistent with each other across values, zones, devices and processes.
 
 - **A value's type is its bare type name.** The database names a type with `String(describing:)`, which gives a
   nested type only its own name, so `Library.Item` and `Store.Item` are both `Item`. Their values would share one
-  schema here and one record type in CloudKit, without a warning.\
-  **Grade: C.** *Recommendation:* check the registered types' names when the database opens, and throw on a
-  duplicate, as Point-Free checks its tables when its engine starts.
+  schema here and one record type in CloudKit. So `Database.init` throws when two registered types share a name,
+  naming both, as Point-Free checks its tables when its engine starts. One type registered twice still opens.\
+  **Grade: A.**
 - **A generic type.** `Box<Int>` would name its records `Box<Int>`. The database stores its values under that name
   without trouble, but Apple's documentation sets no rules for record type names, and a name with angle brackets is
   untested. So `CKRecordServer.schema(for:)` refuses any type name that is not an ASCII letter followed by ASCII
@@ -735,14 +735,12 @@ what the user may do are the server's own methods.
 
 ### The database
 
-1. **Check the registered types' names when the database opens.** Duplicate type names (C), under
-   [Names and identity](#names-and-identity). A generic name is the server's to refuse.
-2. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
+1. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
    one. New references to a value another device removed (C), under
    [Mixed reference actions](#mixed-reference-actions).
-3. **Tell the app when an insert is ignored** because the stored value is a newer version's. A newer version adds
+2. **Tell the app when an insert is ignored** because the stored value is a newer version's. A newer version adds
    an enum case, or changes a property's type (B).
-4. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
+3. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
 
 ### swift-record
 
