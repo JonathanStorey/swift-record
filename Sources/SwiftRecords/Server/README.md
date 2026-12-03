@@ -614,10 +614,12 @@ These follow values in the cloud that reference each other with a mix of `.delet
   a merge never checks references, so it keeps a note whose folder is gone, which it never removes on its own, and
   a shortcut pointing at nothing. Only when the adding device fetches the removal does it remove the note and clear
   the shortcut, and those changes then wait, as [Changes a fetch causes](#changes-the-server-makes-itself)
-  describes.\
-  **Grade: C.** *Recommendation:* following the server's own changes makes the adding device send them at once.
-  Closing the gap fully needs the database to remember removed ids for a while, so that a merge can take the
-  action when a value arrives referencing one.
+  describes. The race is rare: `sync()` fetches before it sends, so the adding device usually learns of the removal
+  first and never sends them. It needs the removal to land between that fetch and the send. Remembering removed ids
+  would close it, but only for a fixed window, since no device knows when every other device has fetched a removal,
+  so the database does not.\
+  **Grade: B.** *Recommendation:* following the server's own changes makes the adding device send its cleanup at
+  once.
 
 ### Changes the server makes itself
 
@@ -735,12 +737,9 @@ what the user may do are the server's own methods.
 
 ### The database
 
-1. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
-   one. New references to a value another device removed (C), under
-   [Mixed reference actions](#mixed-reference-actions).
-2. **Tell the app when an insert is ignored** because the stored value is a newer version's. A newer version adds
+1. **Tell the app when an insert is ignored** because the stored value is a newer version's. A newer version adds
    an enum case, or changes a property's type (B).
-3. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
+2. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
 
 ### swift-record
 
@@ -754,7 +753,7 @@ what the user may do are the server's own methods.
 4. **Refuse a value in a zone named like the default zone in a shipped app too.** A zone named like the default
    zone (B), under [Zones](#zones).
 5. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, who changed
-   what, and new references to a value another device removed (C).
+   what, and new references to a value another device removed (B).
 6. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
    (C), under [Races between devices](#races-between-devices).
 7. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
