@@ -155,10 +155,9 @@ sorted into the protocol, the database, swift-record and the app.
   **Grade: A.**
 - **Emptying a list.** The encoder sends an empty list of scalars as an empty list field, and an empty list of
   references in the `json` field. Whether CloudKit keeps an empty list field is unverified. If it returns the field
-  as missing, the key is missing from the fetched JSON, and a non-optional array then fails the schema, which hides
-  the value on every device that fetches it.\
-  **Grade: C.** *Recommendation:* test on a device, or send an empty list of scalars in the `json` field, as an empty
-  list of references already is.
+  as missing, the key is missing from the fetched JSON, which marks the value as an older version's: it still merges,
+  and `fetch` fills the array with `[]`, as `Database.defaults` does from the start with `.collections`.\
+  **Grade: A.**
 - **Editing a nested object.** A nested object lives in the `json` field, so only `json` is sent.\
   **Grade: A.**
 - **Editing a value that holds an asset.** An asset is a file the database names for its bytes. It is uploaded only
@@ -471,12 +470,13 @@ refused change to try again.
   and a value it sent is replaced by the server's. CloudKit fixes a field's type once it exists, so a new type needs
   a new property name.\
   **Grade: B.** *Recommendation:* the same as for a new enum case.
-- **A newer version adds a required property.** An older value lacks the key, so it does not fit the newer schema.
-  The newer app reads it as missing, and ignores an insert over it, exactly as it treats another version's value. So
-  every value saved before the update, and every value an older device saves after it, is hidden in the newer app.
-  Add new properties as optionals. Point-Free meets the same case with a default value for the new column.\
-  **Grade: D.** *Recommendation:* add a property wrapper, such as `@Default`, that gives a property a value to use
-  when its key is missing, so the schema accepts older values and the decoder fills the key.
+- **A newer version adds a required property.** An older value lacks the key, which marks it as an older version's,
+  so it merges with local changes and an insert over it is saved. `fetch` fills the key with an empty value of a kind
+  `Database.defaults` names, `false`, `0`, `""`, `[]` or `[:]` from the start, or with the type's own default when it
+  conforms to `JSONDefaultable`. A key nothing fills, such as an enum without a default, still hides the value, so give
+  such a property a `JSONDefaultable` default or make it optional. Point-Free meets the same case with a default value
+  for the new column.\
+  **Grade: A.**
 - **A field that is not in the production schema.** CloudKit's production schema accepts only fields and record types
   deployed from development. A record with a new field is refused with `invalidArguments`, as "Cannot create or
   modify field". Deploy the schema before shipping the version that writes it. Once it is deployed, each refused value
@@ -735,16 +735,14 @@ what the user may do are the server's own methods.
 
 ### The database
 
-1. **Fill in a missing key with a default, such as with `@Default`.** A newer version adds a required property (D),
-   under [App versions and schemas](#app-versions-and-schemas).
-2. **Check the registered types' names when the database opens.** Duplicate type names (C), under
+1. **Check the registered types' names when the database opens.** Duplicate type names (C), under
    [Names and identity](#names-and-identity). A generic name is the server's to refuse.
-3. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
+2. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
    one. New references to a value another device removed (C), under
    [Mixed reference actions](#mixed-reference-actions).
-4. **Tell the app when an insert is ignored** because the stored value is another version's. A newer version adds
+3. **Tell the app when an insert is ignored** because the stored value is a newer version's. A newer version adds
    an enum case, or changes a property's type (B).
-5. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
+4. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
 
 ### swift-record
 
@@ -767,8 +765,8 @@ what the user may do are the server's own methods.
 9. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
    cannot be read (C) and a record that is not a value (B).
 10. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
-11. **Test empty lists, and removing a zone then saving into it, on a device.** Emptying a list (C) and removing a
-    zone, then saving into it before the removal is sent (C).
+11. **Test removing a zone then saving into it on a device.** Removing a zone, then saving into it before the
+    removal is sent (C).
 12. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
     the foreground right after an edit (B) and an app extension (B).
 13. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
