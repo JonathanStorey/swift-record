@@ -27,14 +27,24 @@ struct CKRecordEncoderDatabaseTests {
     }
 
     @Test func aRowWithATagRestoresTheRecordCloudKitHas() throws {
-        let server = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: "held", zoneID: zone))
-        let record = try CKRecordEncoder().encode(try row(tag: server.systemFields.data), schema: try schema())
-        #expect(record.recordID == server.recordID, "The tag wins over the row's ID and the zone.")
-        #expect(record["title"] as? String == "T")
+        let server = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: #"Note:"a/1""#, zoneID: zone))
+        let record = try CKRecordEncoder().encode(try row(tag: server.systemFields.data), in: zone, schema: try schema())
+        #expect(record.recordID == server.recordID)
+        #expect(record["title"] as? String == "T", "A row without a revert sets every key.")
     }
 
-    @Test func aTagThatIsNotSystemFieldsThrows() {
-        #expect(throws: EncodingError.self) { try CKRecordEncoder().encode(try row(tag: Data([1, 2, 3])), schema: try schema()) }
+    @Test func aTagForAnotherRecordMakesANewOneNamedForTheRow() throws {
+        let other = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: "held", zoneID: zone))
+        let record = try CKRecordEncoder().encode(try row(tag: other.systemFields.data), in: zone, schema: try schema())
+        #expect(record.recordID == CKRecord.ID(recordName: #"Note:"a/1""#, zoneID: zone), "The tag is ignored, and CloudKit answers with the record it has.")
+        let otherType = CKRecord(recordType: "Folder", recordID: CKRecord.ID(recordName: #"Note:"a/1""#, zoneID: zone))
+        #expect(try CKRecordEncoder().encode(try row(tag: otherType.systemFields.data), in: zone, schema: try schema()).recordType == "Note")
+    }
+
+    @Test func aTagThatIsNotSystemFieldsMakesANewRecord() throws {
+        let record = try CKRecordEncoder().encode(try row(tag: Data([1, 2, 3])), in: zone, schema: try schema())
+        #expect(record.recordID == CKRecord.ID(recordName: #"Note:"a/1""#, zoneID: zone))
+        #expect(record["title"] as? String == "T")
     }
 
     @Test func aRemovalThrows() {
