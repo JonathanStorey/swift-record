@@ -87,12 +87,12 @@ extension CKRecordServer {
         /// Makes an engine for each database, starting from its state in `tokens`, or from nothing when that cannot
         /// be read.
         private func makeEngines(from tokens: [String: Token], delegate: Delegate) {
-            func state(_ key: String) -> CKSyncEngine.State.Serialization? {
+            func saved(_ key: String) -> CKSyncEngine.State.Serialization? {
                 tokens[key].flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
             }
             let engines = [
-                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: state("private"), delegate: delegate)),
-                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: state("shared"), delegate: delegate)),
+                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: saved("private"), delegate: delegate)),
+                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: saved("shared"), delegate: delegate)),
             ]
             state.withLock { $0.engines = engines }
         }
