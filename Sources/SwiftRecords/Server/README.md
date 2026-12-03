@@ -130,7 +130,7 @@ through an in-memory cloud, not the engines themselves.
   record's `parent`, which CloudKit uses to share a record along with its parent.
 - **A value that cannot be made into a record.** Examples are two parents, or JSON that is not an object. The value
   is refused once with `invalidArguments`. Its error is saved in its row, it appears in `status.failures`, and it is
-  removed from the engine. It is tried again when the app saves it again.
+  removed from the engine. It is tried again when the app saves it again, or at the next launch.
 - **A record over 1 MB.** CloudKit refuses a record over 1 MB with `limitExceeded`. When that record was sent alone,
   it is refused like any other value, rather than sent again forever. Keep large data in an `@Asset`, which is a
   file and does not count toward the limit.
@@ -141,6 +141,11 @@ through an in-memory cloud, not the engines themselves.
   one with a hyphen, goes in the `json` field.
 - **Saving again after a refusal.** Any app write to the row clears its error, so the next save hands it to the
   engine again.
+- **Launching again after a refusal.** Each start clears every saved refusal and hands those values to the engines
+  once more, since what refused them, such as a field missing from the production schema, may be fixed by now. A
+  value CloudKit will never accept is therefore sent once per launch, not once per send.
+- **Undoing an edit before it is sent.** A value saved back to its base has no difference left, so it is no longer
+  pending, and the engine drops its save as stale when it next builds a batch.
 
 ## Receiving remote changes
 
@@ -204,6 +209,7 @@ This table shows how the server answers each one.
 | `serverRecordChanged` | Another device saved the record since its tag | Merges the server's record and sends again. |
 | `unknownItem` on a save | The record was deleted since its tag | Sends the value again as new. |
 | `unknownItem` on a deletion | The record is already gone | Confirms the deletion. |
+| `zoneNotFound` with `CKErrorUserDidResetEncryptedDataKey` in the user's own zone | The user reset their encrypted data, which deleted the zone | Moves every base in the zone to nothing, saves the zone, and sends each value again as new. |
 | `zoneNotFound` on a new record in the user's own zone | The zone was never created | Saves the zone, then sends the value again. |
 | `zoneNotFound` or `userDeletedZone` otherwise | The zone was deleted, or is no longer shared with the user | Deletes the zone's values here. |
 | `permissionFailure` in a shared zone | The user can only read the zone | Reverts the change, and reports it in `status.failures`. |
@@ -215,9 +221,10 @@ This table shows how the server answers each one.
 | A fetch that fails | Any error while fetching | Reports it in `status.error` and logs it. The engine fetches again later. |
 
 *Refuses* means the error's code is saved in the row's `error` column, the value appears in `status.failures` and
-the log, and it stays pending without being sent again until the app saves it again. The saved error survives a
-relaunch, so a value CloudKit will never accept is not sent at every launch. `status.error` is cleared once a send
-succeeds.
+the log, and it stays pending without being sent again until the app saves it again or launches again. Each launch
+clears the saved errors and tries those values once more, so a refusal whose cause was fixed, such as a schema
+deployed since, heals on its own, while a value CloudKit will never accept costs one attempt per launch.
+`status.error` is cleared once a send succeeds.
 
 ## Zones
 
@@ -234,6 +241,11 @@ succeeds.
 - **The user reset their encrypted data while recovering their account.** The fetch reports a zone deleted as
   `encryptedDataReset`. The server lost what it held, so the zone's values are kept, their bases moved to nothing,
   and the engines start over. Every value in the zone is then sent again as new.
+- **The reset is heard first from a save.** CloudKit can report the reset as `zoneNotFound` on a save, with
+  `CKErrorUserDidResetEncryptedDataKey` in the error's user info, before any fetch reports it. The server treats it
+  as the fetch would: every base in the zone moves to nothing, the zone is saved again, and the zone's values are
+  handed to the engine as new, the failed ones at once and the rest when the send ends. It never deletes them, as it
+  would for a zone deleted on purpose.
 - **A zone save that fails.** The zone is forgotten as created, so it is saved again with its next value.
 - **Wiping data only here.** There is no local-only wipe for the app. Deleting the database file loses nothing on the
   server, so a fresh database fetches it all back. Others have been surprised by this. To remove data everywhere,
@@ -283,12 +295,123 @@ succeeds.
 - **A field that is not in the production schema.** CloudKit's production schema accepts only fields and record types
   deployed from development. A record with a new field is refused with `invalidArguments`, as "Cannot create or
   modify field". Deploy the schema before shipping the version that writes it. Once it is deployed, each refused value
-  is sent again when the app next saves it.
+  is sent again at the next launch, or sooner when the app saves it again.
+- **Renaming a type, or changing its id's type.** A value's record type is its type's name and its record name holds
+  its id as JSON, so `Note` renamed `Memo`, or an `Int` id changed to a `UUID`, names different records. The renamed
+  app sees none of the old ones, which stay in the database as another type's values and keep syncing, unread. Keep
+  stored names and id types for good, and migrate by reading old values and inserting new ones.
 - **Date and Decimal strategies.** The server writes a `Date` as a `Double` and a `Decimal` as a `String`, the
   encoder's defaults, so each round-trips exactly. Changing a strategy would change the field's type, which CloudKit
   refuses once records exist.
 - **No clock decides a conflict.** Merges compare each side with their common base, so a device with a wrong clock
   cannot win every conflict.
+
+## Keeping the database and CloudKit in step
+
+The scenarios above follow one value through one sync. These follow how the database, the server and CloudKit stay
+consistent with each other across values, zones, devices and processes.
+
+### Names and identity
+
+- **A value's type is its bare type name.** The database names a type with `String(describing:)`, which gives a
+  nested type only its own name, so `Library.Item` and `Store.Item` are both `Item`. Their values would share one
+  schema here and one record type in CloudKit. Give each stored type a name unique in the app.
+- **A generic type.** `Box<Int>` names its records `Box<Int>`. Apple's documentation sets no rules for record type
+  names, and a name with angle brackets is untested, so keep stored types non-generic.
+- **Record names are ASCII, at most 255 characters, and never start with an underscore.** A record name is
+  `<type>:<id as JSON>`. An `Int` or `UUID` id always fits. A `String` id with a character outside ASCII, such as
+  `"café"`, or a very long one, makes a name CloudKit does not accept, so its value is refused, then tried again at
+  each launch. So is every value of a type whose name starts with an underscore.
+- **Zone names are ASCII and at most 255 characters.** A zone named from what a user typed, such as `"Café"`, cannot
+  be created. See Known gaps for what follows.
+- **The same id in two zones is two values.** A row's identity is its type, its id and its zone, as a record's is.
+  Inserting a value into a second zone copies it, and the copies sync and merge apart from then on.
+- **Moving a value to another zone is a removal and an insert.** CloudKit cannot move a record between zones. The
+  value leaves the first zone as any removal does, so references to it there take their actions, and it arrives in
+  the second zone as new.
+
+### References across devices
+
+- **References stay inside a zone.** A `@Reference` holds only an id, which the database and CloudKit both look up in
+  the holder's own zone. A value can reference only values in its zone.
+- **A value can arrive before what it references.** The engines fetch in pages of their own choosing, and each page
+  is merged as it arrives, so a note can arrive a page before its folder. Merges never check references, and reading
+  the reference finds nothing until the folder arrives.
+- **Another device removes a value that others reference.** Each device applies the references' actions
+  itself when the removal arrives. With `.nullify`, the device that removed the value also sends each cleared
+  reference, and this device's own clearing equals it, so the merge ends the change without a conflict.
+- **Referencing a value another device just removed.** CloudKit checks only a record's `parent` for a missing target.
+  A plain reference to a removed value is saved, dangling, until this device fetches the removal and takes the
+  action. A `.parent` reference is refused with `referenceViolation`, and the fetched removal then clears it, which
+  also clears the refusal.
+- **CloudKit's own cascade.** A `.deleteSelf` reference is sent with CloudKit's `.deleteSelf` action, so CloudKit
+  also deletes the holder when its target goes, and every device fetches that deletion. Each device's database has
+  already deleted the holder by then, so the fetched deletion changes nothing.
+- **More than 750 `.deleteSelf` references to one value.** CloudKit lets at most 750 records reference one target
+  with `.deleteSelf`, and refuses the save past that. A folder whose notes delete themselves with it can hold 750
+  synced notes, and the next one is refused. See Known gaps.
+- **A `.deleteSelf` cycle.** Others report that CloudKit refuses two records that delete themselves with each other,
+  as "Cycle detected in record graph", although Apple's reference page allows circular owning references. The
+  database handles a cycle itself, deleting each value once.
+- **Moving a note away from a folder another device removes.** When this device moves a note that deletes itself
+  with its folder to another folder, while another device removes its old folder, the order decides. If the removals arrive first, the note is deleted
+  here, since CloudKit's cascade already deleted its record. If the move is sent first, it meets `unknownItem`, and
+  the note is saved again as new, in its new folder.
+
+### Changes the server makes itself
+
+- **Changes a fetch causes.** A fetched removal can change other values here through `.nullify` and `.deleteSelf`.
+  They are local changes to send, written in the server's own transaction, and the server follows only the app's
+  transactions. They reach the engines when a send ends or at the next launch. Usually the device that removed the
+  value already sent the same changes, so nothing is lost, but a change only this device makes waits. See Known gaps.
+- **A fetched merge over a refused value.** Any write to a row clears its saved refusal, a fetched merge included. The
+  merged value is pending again, and waits for the next send to end, or the next launch, like a change a fetch causes.
+- **A refusal that arrives after a newer edit.** The server saves a refusal in the row of the value it sent. When
+  the app saved that value again while it was in flight, the refusal lands on the newer value, which CloudKit never
+  saw, and it waits for the next launch. See Known gaps.
+
+### Races between devices
+
+- **The last device to send wins a conflicting key.** With `.ours`, each device keeps its own side of a conflict.
+  The device that sends second meets `serverRecordChanged`, keeps its side, and sends again, and the first device
+  then fetches that value with nothing of its own left to merge. Every device ends with the last sender's key. A
+  `Mergeable` type, such as a counter that sums, keeps both sides instead.
+- **A removal against an edit.** A removal fetched before the edit is sent wins. An edit sent before the removal is
+  fetched meets `unknownItem` and brings the value back as new, as in Apple's sample. Every device ends up agreeing,
+  but which way depends on timing.
+- **A transaction spread over several sends.** The engines choose their own batches, and the window can split a
+  large transaction, so another device can fetch part of a transaction before the rest. Keep facts that must change
+  together in one value.
+- **Removing a zone while a fetch is in flight.** `server.remove(zone:)` deletes the zone's values here at once,
+  and the zone's deletion reaches CloudKit with the next send. A fetch that arrives in between brings back what
+  another device changed in that zone, until the zone's deletion is sent and a fetch reports it.
+- **Saving into a zone another device removed, in the same session.** The server knows the zone existed, so it does
+  not save it again. An edit meets `zoneNotFound`, and the zone's values are deleted here, so the removal wins.
+- **Saving into a zone another device removed, after a relaunch.** The server forgets at each launch which zones
+  exist, so it saves each zone of the user's that has pending values once. That recreates a zone another device
+  removed. The edit then meets `unknownItem` and is sent as new, so the zone comes back holding only that value. See
+  Known gaps.
+- **A new value saved into a zone another device removed.** CloudKit answers `zoneNotFound` for a new record whether
+  the zone was never created or was removed, so the server creates the zone, and the new value brings it back.
+
+### Local storage and processes
+
+- **Signing out loses unsent changes.** Signing out deletes every row, pending or not, as Apple's sample does. Changes
+  not yet sent go with them.
+- **An app extension.** A widget or share extension that writes to the same database file should not start its own
+  server. Two engines on one CloudKit database compete for its changes, and two servers would overwrite each other's
+  tokens. The extension's writes are pending rows, which the app hands to its engines at its next start.
+- **A large import.** The app's transactions are handed to the engines whole, so one transaction of a hundred
+  thousand values fills the engines' state as a large first upload would without the window. See Known gaps.
+- **A missing asset file.** The database names each asset file for its bytes and never changes it, so CloudKit's
+  `assetFileModified` cannot happen. A file removed from outside the database fails the save with
+  `assetFileNotFound`, and the value is refused, then tried again at each launch.
+- **A fetched record that cannot be read.** A record whose asset cannot be copied, such as on a full disk, is skipped
+  and logged. The engine's state moves past it, so this device does not see it until it changes on the server again.
+  See Known gaps.
+- **A fetched page that cannot be saved.** When SQLite cannot write a page, the error is reported in `status.error`.
+  The state update that follows usually fails too, so the next launch fetches the page again from the last saved
+  state.
 
 ## Status and observing
 
@@ -297,21 +420,42 @@ succeeds.
 - **Errors.** `status.error` holds what stopped the last fetch or send, and `status.failures` holds each refused value
   by id.
 - **Who changed what.** The server's writes reach `database.observe` with the author `"CKRecordServer"`, and the app's
-  with no author. The server follows only the app's changes, since the server's are already on the server.
+  with no author. The server follows only the app's changes, since the server's own writes are usually already on
+  the server. The exceptions are the changes a fetch causes, described above.
 - **Confirmations.** A confirmed upload changes no value, so it is not reported to observers.
 
 ## Known gaps
 
-- **An encrypted-data reset reported on a save.** CloudKit can report the reset as `zoneNotFound` on a save, with
-  `CKErrorUserDidResetEncryptedDataKey` in the error's user info, before any fetch reports it. The server then
-  treats the zone as deleted and deletes its values here, where Apple's guidance is to send them again. The fix is to
-  check that key and rebase the zone instead.
+Most gaps name a proposed fix, and none of those fixes is built yet.
+
+- **Changes a fetch causes wait.** Changes the server's own transactions leave pending, from reference actions or a
+  merge over a refusal, reach the engines only when a send ends or at the next launch. The fix is for the observer to
+  hand the engines the pending values among every transaction's ids, the server's included.
+- **A refusal can land on a newer value.** The fix is to save a refusal only when the row's pending JSON still equals
+  what was sent, and otherwise hand the value back to the engine.
+- **A zone another device removed comes back after a relaunch.** The fix is to save a zone only for a value new to
+  the server, one without a tag, so an edit meets `zoneNotFound` and the removal wins, as it does within a session.
+  A new value saved into a removed zone would still bring it back.
+- **A zone CloudKit will not create is tried forever.** When a zone's save fails for good, such as for a name outside
+  ASCII, each of its values meets `zoneNotFound` as a new record, which saves the zone again, and the engine sends
+  again and again. The fix is to refuse a zone's values once its save fails for a reason retrying will not fix.
+- **Record names outside ASCII are refused.** The fix is to write each character outside ASCII in the record name as
+  a JSON `\u` escape, which keeps the name valid JSON that decodes to the same id. A name over 255 characters would
+  still be refused.
+- **More than 750 `.deleteSelf` references to one value are refused.** The fix is to send every reference with
+  CloudKit's `.none` action, since each device's database already deletes the holders itself and sends those
+  deletions. That also avoids CloudKit's cycle errors.
+- **A large app transaction fills the engines.** The fix is to hand the engines at most a window's worth of each
+  transaction, and leave the rest for when a send ends.
+- **A fetched record that cannot be read is lost to this device.** The fix is to remember each record not read and
+  fetch it again by ID at the next launch.
+- **Empty lists are unverified.** The encoder sends an empty list of scalars as an empty list field. If CloudKit
+  returns that field as missing, the key is missing from the fetched JSON, and a non-optional array then fails the
+  schema, which makes the value unreadable on every device that fetches it. An empty list of references already goes
+  in the `json` field. The fix is to verify on a device, or to send an empty list of scalars in the `json` field too.
 - **A newer version that adds a required property.** Its app can neither read nor replace values saved before it,
   as described above. The rule protects newer values from older apps, but it also catches this case, so new
   properties must be optional.
-- **Refused values wait for an edit.** A value refused because the production schema was not deployed stays refused
-  after the schema is fixed, until the app saves that value again. One fix is to hand refused values to the engines
-  once at each launch.
 - **Removing a zone and saving into it before the removal is sent.** The engine may be asked to delete and create
   the same zone in one send, which is untested.
 - **Engines are untested on a device.** CI tests the record mapping and a round trip through an in-memory cloud. The
@@ -323,6 +467,14 @@ These reports informed the scenarios above:
 
 - Apple, [CKSyncEngine documentation](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5) and
   [Sync to iCloud with CKSyncEngine (WWDC23)](https://developer.apple.com/videos/play/wwdc2023/10188/)
+- Apple, on names and references:
+  [CKRecord.ID](https://developer.apple.com/documentation/cloudkit/ckrecord/id) for record names,
+  [CKRecordZone.ID](https://developer.apple.com/documentation/cloudkit/ckrecordzone/id) for zone names,
+  [CKRecord.Reference](https://developer.apple.com/documentation/cloudkit/ckrecord/reference) for the limit of 750
+  `.deleteSelf` references,
+  [CKModifyRecordsOperation](https://developer.apple.com/documentation/cloudkit/ckmodifyrecordsoperation) for which
+  references must have a target, and
+  [referenceViolation](https://developer.apple.com/documentation/cloudkit/ckerror/referenceviolation)
 - Christian Selig, [CKSyncEngine questions and answers](https://christianselig.com/2026/01/cksyncengine/), on
   account events, queued changes while signed out, quota and size limits, and zone deletion reasons
 - Point-Free, [sqlite-data discussion #458](https://github.com/pointfreeco/sqlite-data/discussions/458), on large
@@ -335,7 +487,10 @@ These reports informed the scenarios above:
   [old data returning after a local reset](https://developer.apple.com/forums/thread/787019),
   [encrypted data reset](https://developer.apple.com/forums/thread/772544),
   [production schema fields](https://developer.apple.com/forums/thread/749729),
-  [stale share permissions](https://developer.apple.com/forums/thread/849243), and
-  [a zone lost after accepting a share](https://developer.apple.com/forums/thread/822937)
+  [stale share permissions](https://developer.apple.com/forums/thread/849243),
+  [a zone lost after accepting a share](https://developer.apple.com/forums/thread/822937),
+  [whether references stay valid](https://developer.apple.com/forums/thread/766748),
+  [records that reference each other](https://developer.apple.com/forums/thread/654392), and
+  [cycles in a bulk save](https://developer.apple.com/forums/thread/659577)
 - [CloudKit without a server: offline-first sync in production](https://dodecaidr.pro/en/articles/cloudkit-offline-sync/),
   on rate limits, signed-out testing and reinstalls
