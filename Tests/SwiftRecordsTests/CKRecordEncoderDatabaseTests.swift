@@ -28,9 +28,13 @@ struct CKRecordEncoderDatabaseTests {
 
     @Test func aRowWithATagRestoresTheRecordCloudKitHas() throws {
         let server = CKRecord(recordType: "Note", recordID: CKRecord.ID(recordName: "held", zoneID: zone))
-        let record = try CKRecordEncoder().encode(try row(tag: server.systemFields), schema: try schema())
+        let record = try CKRecordEncoder().encode(try row(tag: server.systemFields.data), schema: try schema())
         #expect(record.recordID == server.recordID, "The tag wins over the row's ID and the zone.")
         #expect(record["title"] as? String == "T")
+    }
+
+    @Test func aTagThatIsNotSystemFieldsThrows() {
+        #expect(throws: EncodingError.self) { try CKRecordEncoder().encode(try row(tag: Data([1, 2, 3])), schema: try schema()) }
     }
 
     @Test func aRemovalThrows() {
