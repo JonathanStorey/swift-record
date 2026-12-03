@@ -30,8 +30,8 @@ let package = Package(
         .library(name: "SwiftRecords", targets: ["SwiftRecords"]),
     ],
     dependencies: [
-        // Until swift-database #7 (Asset) merges, then `branch: "main"`, and later `from:` a tag.
-        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "claude/project-thread-6gh4gj"),
+        // Until swift-database is tagged, then `from:` that tag.
+        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "main"),
         .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.0"),
     ],
     targets: [
