@@ -19,8 +19,9 @@ public import Versioning
 /// shares. Use one server, and one database, per container.
 public final class CKRecordServer: SyncableServer {
     public typealias Zone = ZoneID?
-    /// One engine's saved state, saved under its database's key: `"private"` or `"shared"`.
-    public typealias Token = CKSyncEngine.State.Serialization
+    /// What the server keeps between launches: each engine's state, encoded as JSON, under its database's key,
+    /// `"private"` or `"shared"`, and each zone's share, archived, under a key of its own.
+    public typealias Token = Data
 
     /// A CloudKit zone the app names: the user's own when `owner` is `nil`, otherwise one shared by the user whose
     /// record name is `owner`.
@@ -127,6 +128,18 @@ public final class CKRecordServer: SyncableServer {
         } catch let error as CKError where error.code == .unknownItem {}
         // The zone leaves the shared database, which its next fetch reports.
         if !zoneID.isOwn { try await engines.shared?.fetchChanges() }
+    }
+
+    /// What the user may do in `zone`: `.readWrite` in a zone of their own, and in a zone another user shared, what
+    /// its share last fetched allows them, or `.unknown` until the share arrives or before the database starts.
+    ///
+    /// Let the user edit only where they may write. An edit that slips through to a read-only zone is refused by
+    /// iCloud and undone, and the zone is fetched at once, so the owner's latest replaces it.
+    public func permission(for zone: ZoneID?) -> CKShare.ParticipantPermission {
+        let zoneID = Self.zoneID(for: zone)
+        guard !zoneID.isOwn else { return .readWrite }
+        guard let token = try? engines.withLock({ $0 })?.session.token(for: zoneID.shareKey) else { return .unknown }
+        return CKShare.unarchived(from: token)?.currentUserParticipant?.permission ?? .unknown
     }
 
     /// Accepts a share the user opened, such as in `windowScene(_:userDidAcceptCloudKitShareWith:)`, and fetches its

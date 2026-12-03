@@ -84,11 +84,15 @@ extension CKRecordServer {
             try enroll()
         }
 
-        /// Makes an engine for each database, starting from its token in `tokens`.
+        /// Makes an engine for each database, starting from its state in `tokens`, or from nothing when that cannot
+        /// be read.
         private func makeEngines(from tokens: [String: Token], delegate: Delegate) {
+            func state(_ key: String) -> CKSyncEngine.State.Serialization? {
+                tokens[key].flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
+            }
             let engines = [
-                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: tokens["private"], delegate: delegate)),
-                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: tokens["shared"], delegate: delegate)),
+                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: state("private"), delegate: delegate)),
+                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: state("shared"), delegate: delegate)),
             ]
             state.withLock { $0.engines = engines }
         }
@@ -120,7 +124,8 @@ extension CKRecordServer {
             do {
                 switch event {
                 case .stateUpdate(let update):
-                    try session.transaction { $0.save(token: update.stateSerialization, for: key) }
+                    let token = try JSONEncoder().encode(update.stateSerialization)
+                    try session.transaction { $0.save(token: token, for: key) }
                 case .accountChange(let change):
                     // Both engines report the same change: the private one acts for both.
                     if key == "private" { try await changeAccount(change.changeType) }
@@ -281,7 +286,10 @@ extension CKRecordServer {
                 engine.state.remove(pendingDatabaseChanges: creations)
                 engine.state.add(pendingDatabaseChanges: [.deleteZone(zoneID)])
             }
-            try session.transaction { $0.delete(zone: CKRecordServer.zone(for: zoneID)) }
+            try session.transaction { batch in
+                batch.delete(zone: CKRecordServer.zone(for: zoneID))
+                batch.save(token: nil, for: zoneID.shareKey)
+            }
         }
 
         /// Follows the account, as Apple's sample does: signing in keeps what was saved while signed out and sends it,
@@ -329,6 +337,8 @@ extension CKRecordServer {
             try session.transaction { batch in
                 for deletion in changes.deletions {
                     let zone = CKRecordServer.zone(for: deletion.zoneID)
+                    // A zone gone from the server took its share with it.
+                    batch.save(token: nil, for: deletion.zoneID.shareKey)
                     switch deletion.reason {
                     case .purged:
                         purged = true
@@ -344,13 +354,17 @@ extension CKRecordServer {
             if purged || reset { try restart() }
         }
 
-        /// Saves the values and removals the server sent. A record that is not a value, such as a zone's share, is
-        /// left out.
+        /// Saves the values and removals the server sent. A zone's share is kept as a token rather than a value, so the
+        /// server knows offline what the user may do in the zone. Any other record that is not a value is left out.
         private func fetched(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) async throws {
             var rows = changes.modifications.compactMap { decode($0.record) }
             rows += changes.deletions.compactMap { CKRecordServer.identifier(for: $0.recordID) }.map { Row(id: $0, json: nil, tag: nil) }
+            let shares = changes.modifications.compactMap { $0.record as? CKShare }.filter { $0.recordID.recordName == CKRecordNameZoneWideShare }
+            let unshared = changes.deletions.filter { $0.recordID.recordName == CKRecordNameZoneWideShare }.map(\.recordID.zoneID)
             try session.transaction { batch in
                 for row in rows { batch.merge(row: row) }
+                for share in shares { batch.save(token: share.archived, for: share.recordID.zoneID.shareKey) }
+                for zoneID in unshared { batch.save(token: nil, for: zoneID.shareKey) }
             }
             let count = rows.count
             await report { $0.fetched += count }
@@ -378,7 +392,8 @@ extension CKRecordServer {
         ///   as new.
         /// - A removal of something already gone is confirmed.
         /// - A zone gone from the server is removed here, like any removal the server sends.
-        /// - A change to a zone shared read-only is undone.
+        /// - A change to a zone shared read-only is undone, and the shared database fetched at once, so the owner's
+        ///   latest replaces it.
         /// - Errors the engine retries itself, such as a lost network, are only reported.
         /// - A full iCloud, or a batch that failed with others, is sent again, since the engine drops it.
         /// - A record too large on its own, and any other refusal, is reported per value, and stays pending without
@@ -403,6 +418,9 @@ extension CKRecordServer {
                 switch error.code {
                 case .unknownItem, .zoneNotFound, .userDeletedZone:
                     confirmed.append(Row(id: id, json: nil, tag: nil))
+                case .permissionFailure where !recordID.zoneID.isOwn:
+                    readOnly.insert(id)
+                    refused[id] = error
                 case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
                      .accountTemporarilyUnavailable, .requestRateLimited, .operationCancelled:
                     problem = error
@@ -460,11 +478,21 @@ extension CKRecordServer {
                 // Onto nothing, so each is sent again as new.
                 for id in lost { batch.rebase(row: Row(id: id, json: nil, tag: nil)) }
                 for id in readOnly { batch.revert(id: id) }
-                for zoneID in gone { batch.delete(zone: CKRecordServer.zone(for: zoneID)) }
+                for zoneID in gone {
+                    batch.delete(zone: CKRecordServer.zone(for: zoneID))
+                    batch.save(token: nil, for: zoneID.shareKey)
+                }
                 // Onto nothing, so the zone is created again and every value in it sent again as new, the rest of them
-                // handed to the engine when this send ends.
-                for zoneID in reset { batch.rebase(zone: CKRecordServer.zone(for: zoneID)) }
+                // handed to the engine when this send ends. The reset took the zone's share with it.
+                for zoneID in reset {
+                    batch.rebase(zone: CKRecordServer.zone(for: zoneID))
+                    batch.save(token: nil, for: zoneID.shareKey)
+                }
             }.map(\.id))
+            // The owner's latest replaces a change undone in a zone shared read-only, without waiting for a push.
+            if !readOnly.isEmpty {
+                Task { try? await self.shared?.fetchChanges() }
+            }
             for id in unconfirmed { logger.error("\(id.type, privacy: .public) not confirmed, not sent again") }
             // Saved as errors, so they wait for the app to save them again, or the next launch. A change to a zone
             // shared read-only was reverted instead.
@@ -559,6 +587,21 @@ extension CKRecordZone.ID {
 
     /// The key of the zone's database in the token and among the engines.
     var key: String { isOwn ? "private" : "shared" }
+
+    /// The key of the zone's share among the server's tokens.
+    var shareKey: String { "share/\(ownerName)/\(zoneName)" }
+}
+
+extension CKShare {
+    /// The share archived, to keep as a token, or `nil` when it cannot be.
+    var archived: Data? {
+        try? NSKeyedArchiver.archivedData(withRootObject: self, requiringSecureCoding: true)
+    }
+
+    /// The share archived in `data`, or `nil` when it holds none.
+    static func unarchived(from data: Data) -> CKShare? {
+        try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKShare.self, from: data)
+    }
 }
 
 private extension CKDatabase.Scope {

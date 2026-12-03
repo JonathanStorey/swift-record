@@ -31,6 +31,7 @@ try database.transaction { $0.insert(note) }   // the user's own default zone, `
 try database.transaction { $0.insert(note, in: CKRecordServer.ZoneID(name: "Work")) }
 let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
 try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
+server.permission(for: zone)               // .readOnly or .readWrite, from the zone's share, so the app edits only where it may
 server.status.isSending                    // observable progress, pending count, errors and refusals
 ```
 
@@ -41,7 +42,9 @@ stops a debug build, and in a shipped app its value stays on the device, unseen 
 value that cannot be made into a record, is refused and waits until the app saves it again or launches again. The database's pending values are the
 list of what to send, so the engines are handed them again at each start, and at most a thousand at a time. A conflict
 merges with the server's record and sends again. Signing out or switching accounts removes everything, a zone removed on
-the server is removed here, and after an encrypted-data reset every value is sent again.
+the server is removed here, and after an encrypted-data reset every value is sent again. Each zone's share is kept, so
+`permission(for:)` works offline. An edit that slips into a zone shared read-only is undone, and the owner's latest is
+fetched at once.
 
 [Sync scenarios](Sources/SwiftRecords/Server/README.md) walks through what happens in each case, from accounts and
 conflicts to CloudKit's errors, sharing and app versions, and grades how well each one is handled.

@@ -71,4 +71,19 @@ struct CKRecordServerTests {
         let fresh = try CKRecordEncoder().encode(Row(id: id(), json: json, tag: other.systemFields.data), in: zoneID, schema: schema)
         #expect(fresh.recordID.recordName == #"Note:"42""#)
     }
+
+    @Test func aZonesShareIsKeptArchived() throws {
+        let zoneID = CKRecordServer.zoneID(for: CKRecordServer.ZoneID(name: "Work", owner: "_abc"))
+        let share = CKShare(recordZoneID: zoneID)
+        let token = try #require(share.archived)
+        #expect(CKShare.unarchived(from: token)?.recordID == share.recordID)
+        #expect(CKShare.unarchived(from: Data("not a share".utf8)) == nil)
+    }
+
+    @Test func eachZonesShareHasAKeyOfItsOwn() {
+        let own = CKRecordServer.zoneID(for: CKRecordServer.ZoneID(name: "Work"))
+        let shared = CKRecordServer.zoneID(for: CKRecordServer.ZoneID(name: "Work", owner: "_abc"))
+        #expect(own.shareKey != shared.shareKey)
+        #expect(!["private", "shared"].contains(own.shareKey))
+    }
 }

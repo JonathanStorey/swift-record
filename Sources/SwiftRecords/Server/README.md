@@ -43,7 +43,7 @@ sorted into the protocol, the database, swift-record and the app.
   - `save(error:for:)` saves a refusal, and `save(token:for:)` saves an engine's state.
 - **There are two engines, one per database.** The private engine syncs the user's own zones, and the shared engine
   syncs zones others shared with them. Each engine's state is saved as a token under `"private"` or `"shared"` after
-  every `stateUpdate` event.
+  every `stateUpdate` event, and each zone's share is kept as a token of its own.
 - **The engines track only a window of what to send.** The database's pending rows are the durable list of what to
   send. The engines track at most 1,000 of them at a time and are handed more when they get down to 500 or fewer, so
   their state stays small however large the upload.
@@ -333,7 +333,7 @@ This table shows how the server answers each one.
 | `zoneNotFound` with `CKErrorUserDidResetEncryptedDataKey` in the user's own zone | The user reset their encrypted data, which deleted the zone | Moves every base in the zone to nothing, saves the zone, and sends each value again as new. | A |
 | `zoneNotFound` on a new record in the user's own zone | The zone was never created, or was removed on another device | Saves the zone, then sends the value again, as Apple's sample does. A zone CloudKit will not create never gets here, since its values are refused as they are encoded. | A |
 | `zoneNotFound` or `userDeletedZone` otherwise | The zone was deleted, or is no longer shared with the user | Deletes the zone's values here. | A |
-| `permissionFailure` in a shared zone | The user can only read the zone | Reverts the change, and reports it in `status.failures`. | B. *Recommendation:* see [Sharing](#sharing). |
+| `permissionFailure` in a shared zone | The user can only read the zone | Reverts the change, reports it in `status.failures`, and fetches the shared database at once. | A |
 | `referenceViolation` | The record's `parent` does not exist | Refuses it. | C. *Recommendation:* send parents first, and treat a missing parent that synced as removed. See [Sending local changes](#sending-local-changes) and [References across devices](#references-across-devices). |
 | `quotaExceeded` | The user's iCloud is full | Reports it, and hands the value back to the engine. It stays pending until it is sent. | A |
 | `limitExceeded` with other records | The batch was too large | Hands the value back to the engine for a smaller batch. | A |
@@ -416,12 +416,18 @@ refused change to try again.
 - **A participant edits.** The change goes to the shared database through the shared engine, and reaches the owner as
   any other change does.\
   **Grade: A.**
-- **A read-only participant edits.** The edit is saved here and shows in the app. CloudKit then answers
-  `permissionFailure`, and the change is reverted to the base this device last synced, which may be older than the
-  owner's latest, and it is reported in `status.failures`. A new value inserted by a read-only participant is
-  deleted. Point-Free refuses the write itself, from the share's saved permissions, before it is saved.\
-  **Grade: B.** *Recommendation:* for now, fetch the server's record on `permissionFailure` and merge it, rather than
-  revert to the base. Later, when sharing is revisited, let the database refuse writes to a read-only zone.
+- **Knowing what the user may do in a zone.** `server.permission(for:)` answers `.readWrite` in the user's own
+  zones, and in a shared zone, what its share last fetched allows them, `.readOnly` or `.readWrite`, so the app can
+  let the user edit only where they may. It works offline and across launches, since each zone's share is kept.
+  Before a zone's share arrives, and before the database starts, it answers `.unknown`.\
+  **Grade: A.**
+- **A read-only participant edits anyway.** The database accepts the edit and shows it, since the database accepts
+  and the server decides. CloudKit then answers `permissionFailure`. The change is reverted to the base this device
+  last synced and reported in `status.failures`, and the shared database is fetched at once, so the owner's latest
+  replaces it. A new value inserted by a read-only participant is deleted, and a removed value comes back.
+  Point-Free refuses the write itself, from the share's saved permissions, before it is saved, which needs the
+  database to know about shares.\
+  **Grade: A.**
 - **A participant inserts into a zone that is no longer shared.** CloudKit answers `zoneNotFound`, and the zone's
   values are deleted here.\
   **Grade: A.**
@@ -435,10 +441,13 @@ refused change to try again.
   **Grade: A.**
 - **The owner deletes the zone.** Every participant loses it at their next fetch.\
   **Grade: A.**
-- **Share records.** A zone's share is a record in the zone. It is skipped when fetched, so it never becomes a value.\
+- **Share records.** A zone's share is a record in the zone. When fetched, it is archived as a token under a key of
+  its own, never a value, and it is deleted with its zone, when the share is deleted, and with everything else at
+  sign-out.\
   **Grade: A.**
 - **Permissions that look stale.** Others report that a participant can keep seeing old permissions for a while after
-  the owner changes them. That is CloudKit's behavior, and the server takes it as it comes.\
+  the owner changes them. That is CloudKit's behavior, and the server takes it as it comes: `permission(for:)` reports
+  the share as last fetched.\
   **Grade: A.**
 
 ## App versions and schemas
@@ -718,13 +727,11 @@ built yet.
 
 ### The SyncableServer protocol and its session
 
-The database accepts any type, zone and id that it can store, and each server refuses what it cannot sync while
-the database stays as it is, so name checks belong to the server. `schema(for:)` lets a server refuse a type as the
-database opens.
-
-1. **Let a server tell the database which zones are read-only.** The database could then refuse a write to such a
-   zone before it is saved, rather than show it and revert it. This belongs with the next look at sharing.
-   [A read-only participant edits](#sharing) (B).
+Nothing is left here. The database accepts any type, zone and id that it can store, and each server refuses what it
+cannot sync while the database stays as it is, so name checks belong to the server. `schema(for:)` lets a server
+refuse a type as the database opens. Sharing needs nothing more: a zone names its owner, the server keeps each
+engine's state and each zone's share as tokens under keys of its own, and sharing, accepting, leaving and asking
+what the user may do are the server's own methods.
 
 ### The database
 
@@ -767,8 +774,8 @@ database opens.
 13. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
     changes (B).
 14. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
-15. **Smaller fixes.** Merge the server's record on `permissionFailure` (B), skip fetched records in a zone being
-    removed (B), and stop saving state after a page fails (B).
+15. **Smaller fixes.** Skip fetched records in a zone being removed (B), and stop saving state after a page fails
+    (B).
 16. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
 
 ### The app
