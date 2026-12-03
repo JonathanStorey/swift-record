@@ -32,6 +32,10 @@ public import Versioning
 /// Every other key goes in one `json` field, a JSON object of just those keys: a nested object or list, a key the
 /// schema does not declare, a value with no field type, such as an integer beyond `Int64`, and a name CloudKit refuses
 /// or keeps for itself.
+///
+/// A record name must be ASCII, from 1 to 255 characters, and not start with an underscore, and a zone name must be
+/// ASCII and from 1 to 255 characters. A record named otherwise stops a debug build, since only a change to the app
+/// can fix it, and otherwise throws, so the value stays where it is and never reaches CloudKit.
 public struct CKRecordEncoder: Sendable {
     /// How a `Date`, a number whose schema format is `.date`, is written.
     public enum DateEncodingStrategy: Sendable {
@@ -122,18 +126,18 @@ extension CKRecordEncoder {
     /// With `keys`, only those top-level keys are set or cleared, and the `json` field only when one of them is not
     /// a field now, so a record restored from its system fields sends only what changed.
     func encode(_ json: Data, into record: CKRecord, schema: JSONSchema, clearing: Bool = false, only keys: Set<String>? = nil) throws -> CKRecord {
+        let recordID = record.recordID
+        guard CKRecord.ID.accepts(name: recordID.recordName), CKRecordZone.ID.accepts(name: recordID.zoneID.zoneName) else {
+            let message = "The record \(recordID.recordName) in the zone \(recordID.zoneID.zoneName) has a name CloudKit refuses. A record name is ASCII, from 1 to 255 characters, and does not start with an underscore, and a zone name is ASCII and from 1 to 255 characters."
+            assertionFailure(message)
+            throw EncodingError.invalidValue(recordID.recordName, EncodingError.Context(codingPath: [], debugDescription: message))
+        }
         guard case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) else {
             throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "The JSON is not an object."))
         }
+        try schema.checkRecord()
         let properties = schema.properties ?? [:]
-        for (keyword, wrapper) in [("asset", "@Asset"), ("reference", "@Reference")]
-        where schema.json.count(of: "x-" + keyword) != properties.values.count(where: { $0.annotations.contains(.keyword(keyword)) }) {
-            throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type") has a \(wrapper) below its top level. Only a top-level property can hold one."))
-        }
         let parents = properties.filter { $0.value.annotations.contains(.keyword("parent")) }
-        guard parents.count <= 1, parents.values.allSatisfy({ $0.items == nil }) else {
-            throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type") has more than one parent, or a list marked as one. A record has at most one parent reference."))
-        }
         var others: JSONRepresentation.Object = [], fields: Set<String> = []
         for (key, value) in pairs {
             if Self.isFieldName(key), let property = properties[key], let field = field(value, as: property, in: record.recordID.zoneID) {
@@ -171,8 +175,7 @@ private extension CKRecordEncoder {
     /// Whether CloudKit accepts `key` as a field name: an ASCII letter, then letters, digits and underscores, at most
     /// 255 in all, and not a name it keeps for itself.
     static func isFieldName(_ key: String) -> Bool {
-        guard let first = key.first, first.isASCII, first.isLetter, key.utf8.count <= 255, !reserved.contains(key) else { return false }
-        return key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+        CKRecord.accepts(name: key) && !reserved.contains(key)
     }
 
     /// `others` as JSON text with sorted keys, or `nil` when there are none.
@@ -244,6 +247,35 @@ extension JSONSchema {
     var properties: [String: JSONSchema]? {
         guard case .object(let properties, _) = self else { return nil }
         return Dictionary(properties.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The schema of `type`, whose values `CKRecordServer` sends as records of the type's name.
+    ///
+    /// - Throws: `EncodingError.invalidValue` when CloudKit cannot hold the type's records: its name is not an ASCII
+    ///   letter followed by ASCII letters, digits and underscores, such as a generic type's `Box<Int>`, or
+    ///   `checkRecord()` refuses its schema.
+    init(record type: any Codable.Type) throws {
+        let name = String(describing: type)
+        guard CKRecord.accepts(name: name) else {
+            throw EncodingError.invalidValue(name, EncodingError.Context(codingPath: [], debugDescription: "\(name) is not a name CloudKit is known to accept as a record type: an ASCII letter, then ASCII letters, digits and underscores, at most 255 in all."))
+        }
+        self = try JSONSchema(for: type)
+        try checkRecord()
+    }
+
+    /// Throws `EncodingError.invalidValue` when a record cannot hold values of this schema: one with an `@Asset` or
+    /// `@Reference` below its top level, which cannot be sent as a file or a reference, or with more than one parent,
+    /// or a list marked as one.
+    func checkRecord() throws {
+        let properties = self.properties ?? [:]
+        for (keyword, wrapper) in [("asset", "@Asset"), ("reference", "@Reference")]
+        where json.count(of: "x-" + keyword) != properties.values.count(where: { $0.annotations.contains(.keyword(keyword)) }) {
+            throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has a \(wrapper) below its top level. Only a top-level property can hold one."))
+        }
+        let parents = properties.values.filter { $0.annotations.contains(.keyword("parent")) }
+        guard parents.count <= 1, parents.allSatisfy({ $0.items == nil }) else {
+            throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has more than one parent, or a list marked as one. A record has at most one parent reference."))
+        }
     }
 }
 

@@ -35,8 +35,10 @@ server.status.isSending                    // observable progress, pending count
 ```
 
 Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change sends
-only the keys that changed. Fields are not end-to-end encrypted. A record over 1 MB, or a value that cannot be made into
-a record, is refused and waits until the app saves it again or launches again. The database's pending values are the
+only the keys that changed. Fields are not end-to-end encrypted. A type a record cannot hold, such as a generic one or
+one with two parents, makes `Database.init` throw. A record or zone name CloudKit refuses, such as one outside ASCII,
+stops a debug build, and in a shipped app its value stays on the device, unseen by iCloud. A record over 1 MB, or a
+value that cannot be made into a record, is refused and waits until the app saves it again or launches again. The database's pending values are the
 list of what to send, so the engines are handed them again at each start, and at most a thousand at a time. A conflict
 merges with the server's record and sends again. Signing out or switching accounts removes everything, a zone removed on
 the server is removed here, and after an encrypted-data reset every value is sent again.

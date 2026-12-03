@@ -237,7 +237,10 @@ extension CKRecordServer {
                 let remove = CKSyncEngine.PendingRecordZoneChange.deleteRecord(recordID)
                 changes[key, default: []].append(row.json == nil ? remove : save)
                 replaced[key, default: []].append(row.json == nil ? save : remove)
-                if row.json != nil, recordID.zoneID.isOwn { zones.insert(recordID.zoneID) }
+                // A zone CloudKit would refuse is never saved: its values are refused when they are encoded.
+                if row.json != nil, recordID.zoneID.isOwn, CKRecordZone.ID.accepts(name: recordID.zoneID.zoneName) {
+                    zones.insert(recordID.zoneID)
+                }
             }
             let (engines, created) = state.withLock { state in
                 let created = zones.subtracting(state.zones)
