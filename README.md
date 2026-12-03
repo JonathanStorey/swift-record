@@ -6,8 +6,44 @@ CloudKit records and syncing for [swift-database](https://github.com/JonathanSto
 import SwiftRecords
 ```
 
-This package is a skeleton. The `CKRecord` and `CKSyncEngine` code moves here from swift-database's
-`SwiftDatabaseCloudKit` target one piece at a time.
+## Records with real fields
+
+`CKRecordEncoder` encodes a value as a record whose fields are its own top-level keys, typed from its schema: `Int64`,
+`Double`, `String`, `Bytes` and lists of them, a `CKAsset` for each `@Asset`, and a `CKRecord.Reference` for each
+`@Reference`. Anything else, such as a nested object, goes in one `json` field. `CKRecordDecoder` reads a record back
+into the same JSON.
+
+A database row with a tag restores the record CloudKit has, and sets only the top-level keys its `revert` names, so
+CloudKit sends only what changed and uploads an unchanged asset only once.
+
+## iCloud with CKSyncEngine
+
+`CKRecordServer` syncs the signed-in user's private and shared databases through two `CKSyncEngine`s, with zones,
+pushes and sharing:
+
+```swift
+import SwiftRecords
+
+let server = CKRecordServer()
+let database = try Database(for: Note.self, server: server)
+try await database.start()                 // the engines sync on their own from here
+try database.transaction { $0.insert(note) }   // the user's own default zone, `SwiftDatabase`
+try database.transaction { $0.insert(note, in: CKRecordServer.ZoneID(name: "Work")) }
+let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
+try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
+server.status.isSending                    // observable progress, pending count, errors and refusals
+```
+
+Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change
+sends only the keys that changed. Fields are not end-to-end encrypted. A record over 1 MB, or a value that cannot be
+made into a record, is refused and waits until the app saves it again. The database's pending values are the list of
+what to send, so the engines are handed them again at each start, and at most a thousand at a time. A conflict merges
+with the server's record and sends again. Signing out or switching accounts removes everything, a zone removed on the
+server is removed here, and after an encrypted-data reset every value is sent again.
+
+The app needs the iCloud capability with CloudKit, the Remote notifications background mode, and `CKSharingSupported`
+in its Info.plist. CI compiles the server and tests its record mapping and a round trip through an in-memory cloud,
+since the engines need a signed-in device.
 
 ## Requirements
 
