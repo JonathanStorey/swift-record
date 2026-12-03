@@ -488,8 +488,8 @@ refused change to try again.
   app sees none of the old ones, which stay in the database as another type's values and keep syncing, unread. Keep
   stored names and id types for good, and migrate by reading old values and inserting new ones. Point-Free offers a
   migration for one case, integer keys to UUIDs.\
-  **Grade: B.** *Recommendation:* keep the rule, and later add a database helper that copies each value of an old type
-  name into a new type, removing the old ones.
+  **Grade: B.** *Recommendation:* keep the rule. The database supports changes that keep a type's name and id, such
+  as added, removed or optional properties, and leaves larger schema changes to the app.
 - **Date and Decimal strategies.** The server writes a `Date` as a `Double` and a `Decimal` as a `String`, the
   encoder's defaults, so each round-trips exactly. Changing a strategy would change the field's type, which CloudKit
   refuses once records exist.\
@@ -738,7 +738,9 @@ what the user may do are the server's own methods.
 
 ### The database
 
-1. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
+Nothing is left here. A missing key is filled from `Database.defaults` or a `JSONDefaultable` type, a key this app
+cannot read keeps the other version's value while the rest saves and merges, and two types with one name fail as the
+database opens. Renaming a type or changing its id's type stays a rule for the app, not a database feature.
 
 ### swift-record
 
