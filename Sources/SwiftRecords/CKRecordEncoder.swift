@@ -69,7 +69,8 @@ public struct CKRecordEncoder: Sendable {
     /// which CloudKit updates when it is saved.
     ///
     /// Every field the schema declares that `json` leaves without a value, such as a property now `nil`, is set to
-    /// `nil`, and so is the `json` field when nothing goes in it, so saving the record clears what was removed.
+    /// `nil`, and so is the `json` field when nothing goes in it, so saving the record clears what was removed. A
+    /// declared key that can never be a field, such as a nested object, is left alone.
     ///
     /// - Throws: `DecodingError` when `json` is not valid JSON, and `EncodingError.invalidValue` when it is not an
     ///   object.
@@ -114,10 +115,13 @@ extension CKRecordEncoder {
     }
 }
 
-private extension CKRecordEncoder {
+extension CKRecordEncoder {
     /// `record` with a field for each key of `json` that has one, and the rest in its `json` field. When `clearing`,
-    /// each declared field left without a value, and the `json` field when empty, is set to `nil`.
-    func encode(_ json: Data, into record: CKRecord, schema: JSONSchema, clearing: Bool = false) throws -> CKRecord {
+    /// each declared key with a field type left without a value, and the `json` field when empty, is set to `nil`.
+    ///
+    /// With `keys`, only those top-level keys are set or cleared, and the `json` field only when one of them is not
+    /// a field now, so a record restored from its system fields sends only what changed.
+    func encode(_ json: Data, into record: CKRecord, schema: JSONSchema, clearing: Bool = false, only keys: Set<String>? = nil) throws -> CKRecord {
         guard case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) else {
             throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "The JSON is not an object."))
         }
@@ -130,26 +134,34 @@ private extension CKRecordEncoder {
         guard parents.count <= 1, parents.values.allSatisfy({ $0.items == nil }) else {
             throw EncodingError.invalidValue(json, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type") has more than one parent, or a list marked as one. A record has at most one parent reference."))
         }
-        var others: JSONRepresentation.Object = []
+        var others: JSONRepresentation.Object = [], fields: Set<String> = []
         for (key, value) in pairs {
             if Self.isFieldName(key), let property = properties[key], let field = field(value, as: property, in: record.recordID.zoneID) {
-                record[key] = field
+                fields.insert(key)
+                if keys?.contains(key) != false { record[key] = field }
             } else {
                 others.append((key: key, value: value))
             }
         }
-        if let text = Self.text(others) { record["json"] = text }
-        if let key = parents.keys.first {
+        // A changed key without a field now is in the `json` field, or just left it.
+        let writesJSON = keys.map { !$0.isSubset(of: fields) } ?? true
+        if writesJSON, let text = Self.text(others) { record["json"] = text }
+        if let key = parents.keys.first, keys?.contains(key) != false {
             record.parent = (record[key] as? CKRecord.Reference).map { CKRecord.Reference(recordID: $0.recordID, action: .none) }
         }
         if clearing {
-            for key in properties.keys.filter(Self.isFieldName) + ["json"] where record.object(forKey: key) == nil {
+            // Only a key with a field type can have left a field behind, so no other name reaches CloudKit's schema.
+            let declared = properties.filter { Self.isFieldName($0.key) && $0.value.hasFieldType && keys?.contains($0.key) != false }
+            let cleared = Array(declared.keys) + (writesJSON ? ["json"] : [])
+            for key in cleared where record.object(forKey: key) == nil {
                 record.setObject(nil, forKey: key)
             }
         }
         return record
     }
+}
 
+private extension CKRecordEncoder {
     /// Names CloudKit keeps for a record's own properties, and the `json` field.
     static let reserved: Set<String> = [
         "creationDate", "creatorUserRecordID", "json", "lastModifiedUserRecordID", "modificationDate", "modifiedByDevice",
@@ -239,6 +251,25 @@ private extension JSONSchema {
     /// Whether this is an `@Asset`'s schema, a file URL sent as a `CKAsset`.
     var isAsset: Bool {
         annotations.contains(.keyword("asset"))
+    }
+
+    /// Whether CloudKit has a field type for this schema's values, as `field(_:as:in:)` writes them: a scalar, a list
+    /// of scalars, an asset or a reference.
+    var hasFieldType: Bool {
+        if isAsset || referenceTarget != nil { return true }
+        switch self {
+        case .optional(let wrapped), .annotated(let wrapped, _): return wrapped.hasFieldType
+        case .array(let items), .set(let items): return items.isScalar
+        default: return isScalar
+        }
+    }
+
+    /// Whether this schema's values are a single CloudKit field value.
+    var isScalar: Bool {
+        switch self {
+        case .boolean, .integer, .number, .string: true
+        default: false
+        }
     }
 
     /// The record type of `value`: the name of the type this schema was recorded from.
