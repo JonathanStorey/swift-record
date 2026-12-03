@@ -153,7 +153,7 @@ extension CKRecordServer {
         /// Each value iCloud refused for a reason that retrying will not fix, such as a record too large, and each
         /// value that cannot be made into a record, as `.invalidArguments`. A change to a zone shared read-only is
         /// undone. Any other stays pending with the error's code saved in its row, and is tried again once the app
-        /// saves it again.
+        /// saves it again, or at the next launch.
         public internal(set) var failures: [Database<CKRecordServer>.Row.ID: CKError] = [:]
 
         /// The databases fetching and sending: `"private"` or `"shared"`.
