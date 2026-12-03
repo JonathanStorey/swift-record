@@ -464,8 +464,8 @@ refused change to try again.
   insert over the value keeps it as synced and saves and sends the rest, and a fetched value keeps the server's key
   while the rest merges with local edits. So the older app never writes its own shape over the newer case, and the
   user's edit to anything else is kept. Others have lost data when an older app decoded an unknown case as `nil` and
-  saved that back. Here that cannot happen, so an enum may even decode unknown cases as a fallback, and the older app
-  then shows the value too.\
+  saved that back. Here that cannot happen, so a `CaseIterable` enum, whose schema lists its cases, may even decode
+  an unknown case as a fallback, and the older app then shows the value too.\
   **Grade: A.**
 - **A newer version changes a property's type.** The key reads as another version's in the older app, so the value
   reads as missing there, and the key keeps the server's value on every save and merge while the rest of the value
