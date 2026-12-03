@@ -20,8 +20,8 @@ design as the code and the sources describe it, and a test on a device may chang
 - **C** can leave a value unsent, stale or out of step between devices until something else happens.
 - **D** can refuse the user's data for good, hide it, or loop.
 
-Every grade below A has a recommendation, and [Recommendations by priority](#recommendations-by-priority) gathers
-them in one list.
+Every grade below A has a recommendation, and [Recommendations by layer](#recommendations-by-layer) gathers them,
+sorted into the protocol, the database and swift-record.
 
 ## How the pieces fit
 
@@ -551,6 +551,50 @@ consistent with each other across values, zones, devices and processes.
   device ends up agreeing.\
   **Grade: A.**
 
+### Mixed reference actions
+
+These follow values in the cloud that reference each other with a mix of `.deleteSelf` and `.nullify`.
+
+- **One value referenced with both actions.** A folder is referenced by notes that delete themselves with it and by
+  shortcuts whose reference is only cleared. Removing the folder removes the notes and clears the shortcuts in one
+  transaction, each as a change to send. On the server, CloudKit's cascade deletes the notes too, while the
+  shortcuts point at nothing until the cleared shortcuts arrive. Every other device applies the same actions when it
+  fetches the removal, so each ends in the same state.\
+  **Grade: A.**
+- **A chain that mixes actions.** A folder's notes delete themselves with it, and each note's comments only clear
+  their reference to the note. Removing the folder removes the notes, and removing each note clears its comments'
+  references, all in one transaction, since the database follows the chain to its end. CloudKit's cascade stops at
+  the comments, whose references point at nothing on the server until the cleared comments arrive.\
+  **Grade: A.**
+- **One value holding both kinds.** A note deletes itself with its folder and only clears its tag. Removing the tag
+  clears that key alone, as an edit to send. Removing the folder removes the note. When both go in one transaction,
+  the note is removed either way, and a cleared reference on a removed note is never sent.\
+  **Grade: A.**
+- **Two references to the same target with different actions.** A note's `folderID` deletes itself with the folder,
+  and its `previousFolderID` only clears. When that folder is removed, the note is removed, whichever reference the
+  database reaches first.\
+  **Grade: A.**
+- **A list that deletes itself.** `@References(to: Part.self, .deleteSelf)` removes the value holding it when any one
+  of its parts is removed, not when the last one is, as CloudKit does with a list of `.deleteSelf` references. A
+  list whose holder should outlive its members uses `.nullify`.\
+  **Grade: A.**
+- **A local edit against a removal that mixes actions.** Another device removes a folder while this device has edited
+  a note that deletes itself with the folder and a shortcut that only clears. The note is removed and its edit is
+  lost, since a removal wins. The shortcut's reference is cleared on top of its edit, the other device's cleared
+  shortcut merges with it, and the edit is sent.\
+  **Grade: A.**
+- **New references to a value another device removed.** While one device removes a folder, another device, offline,
+  adds a note that deletes itself with the folder and a shortcut that only clears. When it sends them, CloudKit saves
+  both, since it checks only a `parent` for a missing target, and its cascade does not run, since the folder is
+  already gone. The device that removed the folder then fetches them. It removed the folder before they existed, and
+  a merge never checks references, so it keeps a note whose folder is gone, which it never removes on its own, and
+  a shortcut pointing at nothing. Only when the adding device fetches the removal does it remove the note and clear
+  the shortcut, and those changes then wait, as [Changes a fetch causes](#changes-the-server-makes-itself)
+  describes.\
+  **Grade: C.** *Recommendation:* following the server's own changes makes the adding device send them at once.
+  Closing the gap fully needs the database to remember removed ids for a while, so that a merge can take the
+  action when a value arrives referencing one.
+
 ### Changes the server makes itself
 
 - **Changes a fetch causes.** A fetched removal can change other values here through `.nullify` and `.deleteSelf`.
@@ -649,10 +693,35 @@ consistent with each other across values, zones, devices and processes.
 - **Confirmations.** A confirmed upload changes no value, so it is not reported to observers.\
   **Grade: A.**
 
-## Recommendations by priority
+## Recommendations by layer
 
-Every grade below A, ordered by how much it protects the user's data and how hard it is to change later. None of
-these is built yet.
+Every grade below A, sorted by where its fix belongs, so the work can go from the ground up: the `SyncableServer`
+protocol and the session it hands a server, then the database, then swift-record. Within each layer the list runs
+from what most protects the user's data, and is hardest to change later, to the least. None of these is built yet.
+
+### The SyncableServer protocol and its session
+
+1. **Let a server tell the database which zones are read-only.** The database could then refuse a write to such a
+   zone before it is saved, rather than show it and revert it. This belongs with the next look at sharing.
+   [A read-only participant edits](#sharing) (B).
+2. **Let a server ask whether a zone holds values that once synced.** The server could then tell a zone another
+   device removed from one that was never created.
+   [A new value saved into a zone another device removed](#races-between-devices) (B).
+
+### The database
+
+1. **Fill in a missing key with a default, such as with `@Default`.** A newer version adds a required property (D),
+   under [App versions and schemas](#app-versions-and-schemas).
+2. **Check the registered types' names when the database opens.** Duplicate and generic type names (C), under
+   [Names and identity](#names-and-identity).
+3. **Remember removed ids for a while**, so a merge can take a reference's action when a value arrives referencing
+   one. New references to a value another device removed (C), under
+   [Mixed reference actions](#mixed-reference-actions).
+4. **Tell the app when an insert is ignored** because the stored value is another version's. A newer version adds
+   an enum case, or changes a property's type (B).
+5. **A helper to rename a type.** Renaming a type, or changing its id's type (B).
+
+### swift-record
 
 1. **Encrypt every field** before the first production schema deploy, since it cannot change afterward.
    [What iCloud can read](#sending-local-changes) (C).
@@ -663,32 +732,28 @@ these is built yet.
    [References across devices](#references-across-devices).
 4. **Escape record names outside ASCII, and refuse a zone CloudKit will not create.** Record names (D) under
    [Names and identity](#names-and-identity), and a zone CloudKit will not create (D) under [Zones](#zones).
-5. **Fill in missing keys with `@Default`.** A newer version adds a required property (D), under
-   [App versions and schemas](#app-versions-and-schemas).
-6. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, and who changed
-   what (C), under [Changes the server makes itself](#changes-the-server-makes-itself).
-7. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
+5. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, who changed
+   what, and new references to a value another device removed (C).
+6. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
    (C), under [Races between devices](#races-between-devices).
-8. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
+7. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
    state small (B).
-9. **Save a refusal only for the value that was sent.** A refusal that arrives after a newer edit (C).
-10. **Fetch unreadable records again by ID.** A fetched record that cannot be read (C) and a record that is not a
-    value (B).
-11. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
-12. **Check registered types when the database opens.** Duplicate and generic type names (C), and two parents or a
-    nested `@Asset` or `@Reference` (B).
-13. **Test empty lists, and removing a zone then saving into it, on a device.** Emptying a list (C) and removing a
+8. **Save a refusal only for the value that was sent.** A refusal that arrives after a newer edit (C).
+9. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
+   cannot be read (C) and a record that is not a value (B).
+10. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
+11. **Check for two parents when the server starts.** A value that cannot be made into a record (B).
+12. **Test empty lists, and removing a zone then saving into it, on a device.** Emptying a list (C) and removing a
     zone, then saving into it before the removal is sent (C).
-14. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
+13. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
     the foreground right after an edit (B) and an app extension (B).
-15. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
+14. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
     changes (B).
-16. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
-17. **Smaller fixes.** Merge the server's record on `permissionFailure` (B), report an insert ignored for another
-    version's value (B), skip fetched records in a zone being removed (B), treat `zoneNotFound` on a new value as a
-    removal when the zone once synced (B), stop saving state after a page fails (B), and a helper to rename a type
-    (B).
-18. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
+15. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
+16. **Smaller fixes.** Merge the server's record on `permissionFailure` (B), skip fetched records in a zone being
+    removed (B), stop saving state after a page fails (B), and treat `zoneNotFound` on a new value as the zone's
+    removal when the zone once synced (B), which needs the second protocol item.
+17. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
 
 ## Sources
 
