@@ -200,8 +200,8 @@ extension CKRecordServer {
                     return nil
                 }
             }
-            // Every record in it was refused, and is no longer pending in the engine, so the next ones go instead.
-            guard batch.recordsToSave.isEmpty, batch.recordIDsToDelete.isEmpty else { return batch }
+            if let batch { return batch }
+            // Every record it held was refused, and is no longer pending in the engine, so the next ones go instead.
             return await nextBatch(context, from: engine, generation: generation)
         }
 
