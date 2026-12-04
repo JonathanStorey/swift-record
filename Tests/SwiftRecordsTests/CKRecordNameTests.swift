@@ -34,8 +34,7 @@ struct CKRecordNameTests {
     }
 
     @Test func aTypeARecordCannotHoldIsRefused() {
-        #expect(throws: EncodingError.self) { try JSONSchema(record: CKRecordParentTests.Collage.self) }
-        #expect(throws: EncodingError.self) { try JSONSchema(record: CKRecordParentTests.Slideshow.self) }
+        #expect(throws: EncodingError.self) { try JSONSchema(record: PropertyWrapperTests.SecretObject.self) }
         #expect(throws: EncodingError.self) { try JSONSchema(record: CKRecordAssetTests.Album.self) }
     }
 

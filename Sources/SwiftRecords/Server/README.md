@@ -153,8 +153,7 @@ sorted into the protocol, the database, swift-record and the app.
 - **Clearing an optional.** The key is gone from the JSON, so its field is set to `nil`, and the `json` field is
   rewritten too, in case the key was there.\
   **Grade: A.**
-- **Emptying a list.** The encoder sends an empty list of scalars as an empty list field, and an empty list of
-  references in the `json` field. Whether CloudKit keeps an empty list field is unverified. If it returns the field
+- **Emptying a list.** The encoder sends an empty list of scalars as an empty list field. Whether CloudKit keeps an empty list field is unverified. If it returns the field
   as missing, the key is missing from the fetched JSON, which marks the value as an older version's: it still merges,
   and `fetch` fills the array with `[]`, as `Database.defaults` does from the start with `.collections`.\
   **Grade: A.**
@@ -183,24 +182,8 @@ sorted into the protocol, the database, swift-record and the app.
   which the app's deletion removed outright: the confirmation leaves a pending removal for the record now on the
   server.\
   **Grade: A.**
-- **Deleting a value others reference.** Each `@Reference` to it takes its action. `.nullify` clears the reference,
-  or removes the id from a `@References` list, as a change to send. `.deleteSelf` deletes the value holding it, and
-  so on down the chain. `.parent` acts as `.nullify` and also sets the record's `parent`.\
-  **Grade: A.**
-- **Inserting a value with a parent.** A `@Reference` marked `.parent` is sent as a reference field and as the
-  record's `parent`, which CloudKit uses to share a record along with its parent.\
-  **Grade: A.**
-- **Inserting a parent and its child together.** CloudKit refuses a record whose `parent` does not exist unless the
-  parent is saved in the same operation. The engines send pending changes in the order they were handed over, which
-  follows the rows' ids, not the references between them, so a new `List` and its `Item` can land in separate
-  batches with the item first. CloudKit then refuses the item with `referenceViolation`, and the server refuses it
-  until the next launch. A type that is its own parent, such as a folder inside a folder, has the same problem
-  within one type. Point-Free sorts each batch so saves go parent first, deletions go child first, and deletions go
-  before saves.\
-  **Grade: C.** *Recommendation:* sort each batch in `nextBatch` by the reference graph, as Point-Free does, and send
-  a `referenceViolation` again, rather than refuse it, while its parent is still pending on this device.
-- **A type a record cannot hold.** A type with two parents, a list marked as a parent, or an `@Asset` or
-  `@Reference` below its top level is a mistake in the type. `CKRecordServer.schema(for:)` refuses it as the database
+- **A type a record cannot hold.** A type with an `@Asset` below its top level, or an `@Encrypted` value that would
+  go in the plain `json` field, is a mistake in the type. `CKRecordServer.schema(for:)` refuses it as the database
   opens, so `Database.init` throws, naming the type, while the app is being written. Point-Free checks its schema
   when its engine starts.\
   **Grade: A.**
@@ -239,7 +222,7 @@ sorted into the protocol, the database, swift-record and the app.
   property: `CKRecordEncoder` writes an `@Encrypted` property's field in `encryptedValues`, and every other field as
   a plain field, which the CloudKit Dashboard can show and CloudKit can index. Only a top-level scalar or list of
   scalars can be encrypted, since anything else goes in the plain `json` field, so `schema(for:)` refuses the rest
-  as the database opens, and the encoder refuses a value with no field type, such as an integer beyond `Int64`. References and assets stay as they are, since CloudKit cannot encrypt them that way.
+  as the database opens, and the encoder refuses a value with no field type, such as an integer beyond `Int64`. Assets stay as they are, since CloudKit cannot encrypt them that way.
   Whether a field is encrypted is fixed once the schema is deployed to production, so choose before the first
   deploy. Point-Free encrypts every value instead.\
   **Grade: A.**
@@ -266,8 +249,7 @@ sorted into the protocol, the database, swift-record and the app.
   **Grade: A.**
 - **The same page delivered twice.** Merging the same record twice changes nothing the second time.\
   **Grade: A.**
-- **A removal on another device, with no local changes.** The row is deleted, and each reference to it takes its
-  action on this device.\
+- **A removal on another device, with no local changes.** The row is deleted.\
   **Grade: A.**
 - **A removal on another device, with local edits.** The removal wins and the row is deleted. This matches CloudKit,
   which applies a deletion without checking for changes.\
@@ -334,7 +316,6 @@ This table shows how the server answers each one.
 | `zoneNotFound` on a new record in the user's own zone | The zone was never created, or was removed on another device | Saves the zone, then sends the value again, as Apple's sample does. A zone CloudKit will not create never gets here, since its values are refused as they are encoded. | A |
 | `zoneNotFound` or `userDeletedZone` otherwise | The zone was deleted, or is no longer shared with the user | Deletes the zone's values here. | A |
 | `permissionFailure` in a shared zone | The user can only read the zone | Reverts the change, reports it in `status.failures`, and fetches the shared database at once. | A |
-| `referenceViolation` | The record's `parent` does not exist | Refuses it. | C. *Recommendation:* send parents first, and treat a missing parent that synced as removed. See [Sending local changes](#sending-local-changes) and [References across devices](#references-across-devices). |
 | `quotaExceeded` | The user's iCloud is full | Reports it, and hands the value back to the engine. It stays pending until it is sent. | A |
 | `limitExceeded` with other records | The batch was too large | Hands the value back to the engine for a smaller batch. | A |
 | `limitExceeded` alone | The record is over 1 MB | Refuses it. | B. *Recommendation:* leave it out of the retry at launch. |
@@ -531,110 +512,16 @@ consistent with each other across values, zones, devices and processes.
   Inserting a value into a second zone copies it, and the copies sync and merge apart from then on.\
   **Grade: A.**
 - **Moving a value to another zone is a removal and an insert.** CloudKit cannot move a record between zones. The
-  value leaves the first zone as any removal does, so references to it there take their actions, and it arrives in
-  the second zone as new.\
+  value leaves the first zone as any removal does, and it arrives in the second zone as new.\
   **Grade: A.**
-
-### References across devices
-
-- **References stay inside a zone.** A `@Reference` holds only an id, which the database and CloudKit both look up in
-  the holder's own zone. A value can reference only values in its zone.\
-  **Grade: A.**
-- **A value can arrive before what it references.** The engines fetch in pages of their own choosing, and each page
-  is merged as it arrives, so a note can arrive a page before its folder. Merges never check references, and reading
-  the reference finds nothing until the folder arrives. Point-Free enforces foreign keys, so it holds such a record
-  back until its parent arrives.\
-  **Grade: A.**
-- **Another device removes a value that others reference.** Each device applies the references' actions
-  itself when the removal arrives. With `.nullify`, the device that removed the value also sends each cleared
-  reference, and this device's own clearing equals it, so the merge ends the change without a conflict.\
-  **Grade: A.**
-- **Referencing a value another device just removed.** CloudKit checks only a record's `parent` for a missing target.
-  A plain reference to a removed value is saved, dangling, until this device fetches the removal and takes the
-  action. A `.parent` reference is refused with `referenceViolation`, and the fetched removal then clears it, which
-  also clears the refusal, but the cleared value waits as [Changes a fetch causes](#changes-the-server-makes-itself)
-  describes. Point-Free applies the reference's delete action as soon as CloudKit reports the parent missing.\
-  **Grade: C.** *Recommendation:* when `referenceViolation` names a parent that has a tag here, so it once synced,
-  delete the parent here and let its references take their actions at once.
-- **CloudKit's own cascade.** A `.deleteSelf` reference is sent with CloudKit's `.deleteSelf` action, so CloudKit
-  also deletes the holder when its target goes, and every device fetches that deletion. Each device's database has
-  already deleted the holder by then, so the fetched deletion changes nothing. The cascade adds nothing, and it
-  brings CloudKit's limits on `.deleteSelf` with it, as the next two scenarios show.\
-  **Grade: B.** *Recommendation:* send every reference with CloudKit's `.none` action, since each device's database
-  already deletes the holders itself and sends those deletions.
-- **More than 750 `.deleteSelf` references to one value.** CloudKit lets at most 750 records reference one target
-  with `.deleteSelf`, and refuses the save past that. A folder whose notes delete themselves with it can hold 750
-  synced notes, and every note after that is refused.\
-  **Grade: D.** *Recommendation:* send every reference with `.none`, as above.
-- **A `.deleteSelf` cycle.** Others report that CloudKit refuses two records that delete themselves with each other,
-  as "Cycle detected in record graph", although Apple's reference page allows circular owning references. The
-  database handles a cycle itself, deleting each value once. Point-Free rejects cycles in its schema.\
-  **Grade: C.** *Recommendation:* send every reference with `.none`, as above.
-- **Moving a note away from a folder another device removes.** When this device moves a note that deletes itself
-  with its folder to another folder, while another device removes its old folder, the order decides. If the
-  removals arrive first, the note is deleted here, since CloudKit's cascade already deleted its record. If the move
-  is sent first, it meets `unknownItem`, and the note is saved again as new, in its new folder. Either way every
-  device ends up agreeing.\
-  **Grade: A.**
-
-### Mixed reference actions
-
-These follow values in the cloud that reference each other with a mix of `.deleteSelf` and `.nullify`.
-
-- **One value referenced with both actions.** A folder is referenced by notes that delete themselves with it and by
-  shortcuts whose reference is only cleared. Removing the folder removes the notes and clears the shortcuts in one
-  transaction, each as a change to send. On the server, CloudKit's cascade deletes the notes too, while the
-  shortcuts point at nothing until the cleared shortcuts arrive. Every other device applies the same actions when it
-  fetches the removal, so each ends in the same state.\
-  **Grade: A.**
-- **A chain that mixes actions.** A folder's notes delete themselves with it, and each note's comments only clear
-  their reference to the note. Removing the folder removes the notes, and removing each note clears its comments'
-  references, all in one transaction, since the database follows the chain to its end. CloudKit's cascade stops at
-  the comments, whose references point at nothing on the server until the cleared comments arrive.\
-  **Grade: A.**
-- **One value holding both kinds.** A note deletes itself with its folder and only clears its tag. Removing the tag
-  clears that key alone, as an edit to send. Removing the folder removes the note. When both go in one transaction,
-  the note is removed either way, and a cleared reference on a removed note is never sent.\
-  **Grade: A.**
-- **Two references to the same target with different actions.** A note's `folderID` deletes itself with the folder,
-  and its `previousFolderID` only clears. When that folder is removed, the note is removed, whichever reference the
-  database reaches first.\
-  **Grade: A.**
-- **A list that deletes itself.** `@References(to: Part.self, .deleteSelf)` removes the value holding it when any one
-  of its parts is removed, not when the last one is, as CloudKit does with a list of `.deleteSelf` references. A
-  list whose holder should outlive its members uses `.nullify`.\
-  **Grade: A.**
-- **A local edit against a removal that mixes actions.** Another device removes a folder while this device has edited
-  a note that deletes itself with the folder and a shortcut that only clears. The note is removed and its edit is
-  lost, since a removal wins. The shortcut's reference is cleared on top of its edit, the other device's cleared
-  shortcut merges with it, and the edit is sent.\
-  **Grade: A.**
-- **New references to a value another device removed.** While one device removes a folder, another device, offline,
-  adds a note that deletes itself with the folder and a shortcut that only clears. When it sends them, CloudKit saves
-  both, since it checks only a `parent` for a missing target, and its cascade does not run, since the folder is
-  already gone. The device that removed the folder then fetches them. It removed the folder before they existed, and
-  a merge never checks references, so it keeps a note whose folder is gone, which it never removes on its own, and
-  a shortcut pointing at nothing. Only when the adding device fetches the removal does it remove the note and clear
-  the shortcut, and those changes then wait, as [Changes a fetch causes](#changes-the-server-makes-itself)
-  describes. The race is rare: `sync()` fetches before it sends, so the adding device usually learns of the removal
-  first and never sends them. It needs the removal to land between that fetch and the send. Remembering removed ids
-  would close it, but only for a fixed window, since no device knows when every other device has fetched a removal,
-  so the database does not.\
-  **Grade: B.** *Recommendation:* following the server's own changes makes the adding device send its cleanup at
-  once.
 
 ### Changes the server makes itself
 
-- **Changes a fetch causes.** A fetched removal can change other values here through `.nullify` and `.deleteSelf`.
-  They are local changes to send, written in the server's own transaction, and the server follows only the app's
-  transactions. They reach the engines when a send ends or at the next launch. Usually the device that removed the
-  value already sent the same changes, so nothing is lost, but a change only this device makes waits.\
+- **A fetched merge over a refused value.** Any write to a row clears its saved refusal, a fetched merge included. The
+  merged value is pending again, but the server follows only the app's transactions, so it waits for the next send
+  to end, or the next launch.\
   **Grade: C.** *Recommendation:* have the observer hand the engines the pending values among every transaction's
   ids, the server's included.
-- **A fetched merge over a refused value.** Any write to a row clears its saved refusal, a fetched merge included. The
-  merged value is pending again, and waits for the next send to end, or the next launch, like a change a fetch
-  causes.\
-  **Grade: C.** *Recommendation:* the same as for changes a fetch causes.
 - **A refusal that arrives after a newer edit.** The server saves a refusal in the row of the value it sent. When
   the app saved that value again while it was in flight, the refusal lands on the newer value, which CloudKit never
   saw, and it waits for the next launch.\
@@ -717,8 +604,8 @@ These follow values in the cloud that reference each other with a mix of `.delet
   **Grade: A.**
 - **Who changed what.** The server's writes reach `database.observe` with the author `"CKRecordServer"`, and the app's
   with no author. The server follows only the app's changes, since the server's own writes are usually already on
-  the server. The exceptions are the changes a fetch causes, described above.\
-  **Grade: C.** *Recommendation:* the same as for changes a fetch causes.
+  the server. The exception is a fetched merge over a refused value, described above.\
+  **Grade: C.** *Recommendation:* the same as for a fetched merge over a refused value.
 - **Confirmations.** A confirmed upload changes no value, so it is not reported to observers.\
   **Grade: A.**
 
@@ -745,33 +632,26 @@ database opens. Renaming a type or changing its id's type stays a rule for the a
 
 ### swift-record
 
-1. **Send parents before children**, and send a `referenceViolation` again while its parent is pending here.
-   [Inserting a parent and its child together](#sending-local-changes) (C).
-2. **Send every reference with CloudKit's `.none` action.** More than 750 `.deleteSelf` references (D), a
-   `.deleteSelf` cycle (C), and CloudKit's own cascade (B), under
-   [References across devices](#references-across-devices).
-3. **Refuse a value in a zone named like the default zone in a shipped app too.** A zone named like the default
+1. **Refuse a value in a zone named like the default zone in a shipped app too.** A zone named like the default
    zone (B), under [Zones](#zones).
-4. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, who changed
-   what, and new references to a value another device removed (B).
-5. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
+2. **Follow the server's own changes.** A fetched merge over a refused value, and who changed what (C).
+3. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
    (C), under [Races between devices](#races-between-devices).
-6. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
+4. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
    state small (B).
-7. **Save a refusal only for the value that was sent.** A refusal that arrives after a newer edit (C).
-8. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
+5. **Save a refusal only for the value that was sent.** A refusal that arrives after a newer edit (C).
+6. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
    cannot be read (C) and a record that is not a value (B).
-9. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
-10. **Test removing a zone then saving into it on a device.** Removing a zone, then saving into it before the
-    removal is sent (C).
-11. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
-    the foreground right after an edit (B) and an app extension (B).
-12. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
-    changes (B).
-13. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
-14. **Smaller fixes.** Skip fetched records in a zone being removed (B), and stop saving state after a page fails
+7. **Test removing a zone then saving into it on a device.** Removing a zone, then saving into it before the
+   removal is sent (C).
+8. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
+   the foreground right after an edit (B) and an app extension (B).
+9. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
+   changes (B).
+10. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
+11. **Smaller fixes.** Skip fetched records in a zone being removed (B), and stop saving state after a page fails
     (B).
-15. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
+12. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
 
 ### The app
 
@@ -785,14 +665,9 @@ These reports informed the scenarios above:
 
 - Apple, [CKSyncEngine documentation](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5) and
   [Sync to iCloud with CKSyncEngine (WWDC23)](https://developer.apple.com/videos/play/wwdc2023/10188/)
-- Apple, on names and references:
-  [CKRecord.ID](https://developer.apple.com/documentation/cloudkit/ckrecord/id) for record names,
-  [CKRecordZone.ID](https://developer.apple.com/documentation/cloudkit/ckrecordzone/id) for zone names,
-  [CKRecord.Reference](https://developer.apple.com/documentation/cloudkit/ckrecord/reference) for the limit of 750
-  `.deleteSelf` references,
-  [CKModifyRecordsOperation](https://developer.apple.com/documentation/cloudkit/ckmodifyrecordsoperation) for which
-  references must have a target, and
-  [referenceViolation](https://developer.apple.com/documentation/cloudkit/ckerror/referenceviolation)
+- Apple, on names:
+  [CKRecord.ID](https://developer.apple.com/documentation/cloudkit/ckrecord/id) for record names and
+  [CKRecordZone.ID](https://developer.apple.com/documentation/cloudkit/ckrecordzone/id) for zone names
 - Point-Free, [sqlite-data](https://github.com/pointfreeco/sqlite-data), whose `SyncEngine` wraps `CKSyncEngine` for
   SQLite, read at commit `e72164c`: its CloudKit sources and its guides to sync and sharing
 - Point-Free, [sqlite-data discussion #458](https://github.com/pointfreeco/sqlite-data/discussions/458), on large
@@ -807,10 +682,7 @@ These reports informed the scenarios above:
   [old data returning after a local reset](https://developer.apple.com/forums/thread/787019),
   [encrypted data reset](https://developer.apple.com/forums/thread/772544),
   [production schema fields](https://developer.apple.com/forums/thread/749729),
-  [stale share permissions](https://developer.apple.com/forums/thread/849243),
-  [a zone lost after accepting a share](https://developer.apple.com/forums/thread/822937),
-  [whether references stay valid](https://developer.apple.com/forums/thread/766748),
-  [records that reference each other](https://developer.apple.com/forums/thread/654392), and
-  [cycles in a bulk save](https://developer.apple.com/forums/thread/659577)
+  [stale share permissions](https://developer.apple.com/forums/thread/849243), and
+  [a zone lost after accepting a share](https://developer.apple.com/forums/thread/822937)
 - [CloudKit without a server: offline-first sync in production](https://dodecaidr.pro/en/articles/cloudkit-offline-sync/),
   on rate limits, signed-out testing and reinstalls

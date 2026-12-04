@@ -74,8 +74,8 @@ public final class CKRecordServer: SyncableServer {
     /// being written rather than at the type's first send.
     ///
     /// A type is refused when its name is not an ASCII letter followed by ASCII letters, digits and underscores, such
-    /// as a generic type's `Box<Int>`, when it has an `@Asset` or `@Reference` below its top level, or when it has
-    /// more than one parent, or a list marked as one.
+    /// as a generic type's `Box<Int>`, when it has an `@Asset` below its top level, or when it has an `@Encrypted` value
+    /// that would be sent in the plain `json` field.
     public func schema(for type: any Codable.Type) throws -> JSONSchema {
         try JSONSchema(record: type)
     }
