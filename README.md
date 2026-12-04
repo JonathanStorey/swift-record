@@ -9,8 +9,8 @@ import SwiftRecords
 ## Records with real fields
 
 `CKRecordEncoder` encodes a value as a record whose fields are its own top-level keys, typed from its schema: `Int64`,
-`Double`, `String`, `Bytes` and lists of them, a `CKAsset` for each `@Asset`, and a `CKRecord.Reference` for each
-`@Reference`. Anything else, such as a nested object, goes in one `json` field. `CKRecordDecoder` reads a record back
+`Double`, `String`, `Bytes` and lists of them, and a `CKAsset` for each `@Asset`, with each `@Encrypted` field in
+`encryptedValues`. Anything else, such as a nested object, goes in one `json` field. `CKRecordDecoder` reads a record back
 into the same JSON.
 
 A database row with a tag restores the record CloudKit has, and sets only the top-level keys its `revert` names, so
@@ -31,15 +31,23 @@ try database.transaction { $0.insert(note) }   // the user's own default zone, `
 try database.transaction { $0.insert(note, in: CKRecordServer.ZoneID(name: "Work")) }
 let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
 try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
+server.permission(for: zone)               // .readOnly or .readWrite, from the zone's share, so the app edits only where it may
 server.status.isSending                    // observable progress, pending count, errors and refusals
 ```
 
-Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change
-sends only the keys that changed. Fields are not end-to-end encrypted. A record over 1 MB, or a value that cannot be
-made into a record, is refused and waits until the app saves it again. The database's pending values are the list of
-what to send, so the engines are handed them again at each start, and at most a thousand at a time. A conflict merges
-with the server's record and sends again. Signing out or switching accounts removes everything, a zone removed on the
-server is removed here, and after an encrypted-data reset every value is sent again.
+Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change sends
+only the keys that changed. Only `@Encrypted` fields are end-to-end encrypted. A type a record cannot hold, such as a
+generic one or one with a nested `@Asset`, makes `Database.init` throw. A record or zone name CloudKit refuses, such as one outside ASCII,
+stops a debug build, and in a shipped app its value stays on the device, unseen by iCloud. A record over 1 MB, or a
+value that cannot be made into a record, is refused and waits until the app saves it again or launches again. The database's pending values are the
+list of what to send, so the engines are handed them again at each start, and at most a thousand at a time. A conflict
+merges with the server's record and sends again. Signing out or switching accounts removes everything, a zone removed on
+the server is removed here, and after an encrypted-data reset every value is sent again. Each zone's share is kept, so
+`permission(for:)` works offline. An edit that slips into a zone shared read-only is undone, and the owner's latest is
+fetched at once.
+
+[Sync scenarios](Sources/SwiftRecords/Server/README.md) walks through what happens in each case, from accounts and
+conflicts to CloudKit's errors, sharing and app versions, and grades how well each one is handled.
 
 The app needs the iCloud capability with CloudKit, the Remote notifications background mode, and `CKSharingSupported`
 in its Info.plist. CI compiles the server and tests its record mapping and a round trip through an in-memory cloud,

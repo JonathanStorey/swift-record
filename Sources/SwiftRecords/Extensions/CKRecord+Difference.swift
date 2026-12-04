@@ -3,13 +3,19 @@ public import CloudKit
 extension CKRecord {
     /// The record that turns `base` into this one: this record's system fields with only the keys whose values
     /// differ from `base` set, and a key `base` has but this record lacks set to `nil`, so saving it sends only
-    /// what changed.
+    /// what changed. Encrypted keys are compared and set in `encryptedValues`.
     public func difference(from base: CKRecord) -> CKRecord {
         let difference = CKRecord(systemFields: systemFields)
-        for key in Set(allKeys()).union(base.allKeys()) {
+        let encrypted = Set(encryptedValues.allKeys()).union(base.encryptedValues.allKeys())
+        for key in Set(allKeys()).union(base.allKeys()).subtracting(encrypted) {
             let value = object(forKey: key)
             guard !Self.isEqual(value, base.object(forKey: key)) else { continue }
             difference.setObject(value, forKey: key)
+        }
+        for key in encrypted {
+            let value = encryptedValues.object(forKey: key)
+            guard !Self.isEqual(value, base.encryptedValues.object(forKey: key)) else { continue }
+            difference.encryptedValues.setObject(value, forKey: key)
         }
         return difference
     }

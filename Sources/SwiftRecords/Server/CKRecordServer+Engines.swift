@@ -73,14 +73,26 @@ extension CKRecordServer {
                 do { try self.track(transaction.ids) } catch { logger.error("Not tracked: \(String(describing: error), privacy: .public)") }
             }
             state.withLock { $0.observer = observer }
+            // A value refused for good is tried once more at each launch, since what refused it, such as a field
+            // missing from the production schema, may be fixed by now.
+            let refused = try session.pending().filter { $0.error != nil }.map(\.id)
+            if !refused.isEmpty {
+                try session.transaction { batch in
+                    for id in refused { batch.save(error: nil, for: id) }
+                }
+            }
             try enroll()
         }
 
-        /// Makes an engine for each database, starting from its token in `tokens`.
+        /// Makes an engine for each database, starting from its state in `tokens`, or from nothing when that cannot
+        /// be read.
         private func makeEngines(from tokens: [String: Token], delegate: Delegate) {
+            func saved(_ key: String) -> CKSyncEngine.State.Serialization? {
+                tokens[key].flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
+            }
             let engines = [
-                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: tokens["private"], delegate: delegate)),
-                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: tokens["shared"], delegate: delegate)),
+                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: saved("private"), delegate: delegate)),
+                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: saved("shared"), delegate: delegate)),
             ]
             state.withLock { $0.engines = engines }
         }
@@ -112,7 +124,8 @@ extension CKRecordServer {
             do {
                 switch event {
                 case .stateUpdate(let update):
-                    try session.transaction { $0.save(token: update.stateSerialization, for: key) }
+                    let token = try JSONEncoder().encode(update.stateSerialization)
+                    try session.transaction { $0.save(token: token, for: key) }
                 case .accountChange(let change):
                     // Both engines report the same change: the private one acts for both.
                     if key == "private" { try await changeAccount(change.changeType) }
@@ -169,7 +182,8 @@ extension CKRecordServer {
         ///
         /// A change the database no longer has pending, such as a value removed before it ever synced, or one already
         /// confirmed, is dropped from the engine instead of sent. So is a value that cannot be made into a record,
-        /// such as one whose JSON is not an object: its row keeps the error until the app saves it again.
+        /// such as one whose JSON is not an object: its row keeps the error until the app saves it again or the next
+        /// launch.
         func nextBatch(_ context: CKSyncEngine.SendChangesContext, from engine: CKSyncEngine, generation: Int) async -> CKSyncEngine.RecordZoneChangeBatch? {
             guard state.withLock({ $0.generation == generation }) else { return nil }
             let scope = context.options.scope
@@ -228,7 +242,10 @@ extension CKRecordServer {
                 let remove = CKSyncEngine.PendingRecordZoneChange.deleteRecord(recordID)
                 changes[key, default: []].append(row.json == nil ? remove : save)
                 replaced[key, default: []].append(row.json == nil ? save : remove)
-                if row.json != nil, recordID.zoneID.isOwn { zones.insert(recordID.zoneID) }
+                // A zone CloudKit would refuse is never saved: its values are refused when they are encoded.
+                if row.json != nil, recordID.zoneID.isOwn, CKRecordZone.ID.accepts(name: recordID.zoneID.zoneName) {
+                    zones.insert(recordID.zoneID)
+                }
             }
             let (engines, created) = state.withLock { state in
                 let created = zones.subtracting(state.zones)
@@ -269,7 +286,10 @@ extension CKRecordServer {
                 engine.state.remove(pendingDatabaseChanges: creations)
                 engine.state.add(pendingDatabaseChanges: [.deleteZone(zoneID)])
             }
-            try session.transaction { $0.delete(zone: CKRecordServer.zone(for: zoneID)) }
+            try session.transaction { batch in
+                batch.delete(zone: CKRecordServer.zone(for: zoneID))
+                batch.save(token: nil, for: zoneID.shareKey)
+            }
         }
 
         /// Follows the account, as Apple's sample does: signing in keeps what was saved while signed out and sends it,
@@ -317,6 +337,8 @@ extension CKRecordServer {
             try session.transaction { batch in
                 for deletion in changes.deletions {
                     let zone = CKRecordServer.zone(for: deletion.zoneID)
+                    // A zone gone from the server took its share with it.
+                    batch.save(token: nil, for: deletion.zoneID.shareKey)
                     switch deletion.reason {
                     case .purged:
                         purged = true
@@ -332,13 +354,17 @@ extension CKRecordServer {
             if purged || reset { try restart() }
         }
 
-        /// Saves the values and removals the server sent. A record that is not a value, such as a zone's share, is
-        /// left out.
+        /// Saves the values and removals the server sent. A zone's share is kept as a token rather than a value, so the
+        /// server knows offline what the user may do in the zone. Any other record that is not a value is left out.
         private func fetched(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) async throws {
             var rows = changes.modifications.compactMap { decode($0.record) }
             rows += changes.deletions.compactMap { CKRecordServer.identifier(for: $0.recordID) }.map { Row(id: $0, json: nil, tag: nil) }
+            let shares = changes.modifications.compactMap { $0.record as? CKShare }.filter { $0.recordID.recordName == CKRecordNameZoneWideShare }
+            let unshared = changes.deletions.filter { $0.recordID.recordName == CKRecordNameZoneWideShare }.map(\.recordID.zoneID)
             try session.transaction { batch in
                 for row in rows { batch.merge(row: row) }
+                for share in shares { batch.save(token: share.archived, for: share.recordID.zoneID.shareKey) }
+                for zoneID in unshared { batch.save(token: nil, for: zoneID.shareKey) }
             }
             let count = rows.count
             await report { $0.fetched += count }
@@ -362,17 +388,20 @@ extension CKRecordServer {
         /// - A value changed on the server since its tag merges with the server's and is sent again.
         /// - A value the server lost since its tag is sent again as new.
         /// - A zone of the user's that was never created is created, then its value sent again.
+        /// - A zone of the user's lost to an encrypted-data reset is created again, and every value in it sent again
+        ///   as new.
         /// - A removal of something already gone is confirmed.
         /// - A zone gone from the server is removed here, like any removal the server sends.
-        /// - A change to a zone shared read-only is undone.
+        /// - A change to a zone shared read-only is undone, and the shared database fetched at once, so the owner's
+        ///   latest replaces it.
         /// - Errors the engine retries itself, such as a lost network, are only reported.
         /// - A full iCloud, or a batch that failed with others, is sent again, since the engine drops it.
         /// - A record too large on its own, and any other refusal, is reported per value, and stays pending without
-        ///   being sent again until the app saves it again.
+        ///   being sent again until the app saves it again or the next launch.
         private func sent(_ changes: CKSyncEngine.Event.SentRecordZoneChanges) async throws {
             var confirmed: [Row] = [], theirs: [Row] = [], retry: Set<Row.ID> = [], refused: [Row.ID: CKError] = [:]
             var lost: Set<Row.ID> = [], readOnly: Set<Row.ID> = []
-            var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = []
+            var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = [], reset: Set<CKRecordZone.ID> = []
             var problem: CKError?
             for record in changes.savedRecords {
                 // What was sent, never what the app saved since, which stays pending. A record holds only the keys that
@@ -389,6 +418,9 @@ extension CKRecordServer {
                 switch error.code {
                 case .unknownItem, .zoneNotFound, .userDeletedZone:
                     confirmed.append(Row(id: id, json: nil, tag: nil))
+                case .permissionFailure where !recordID.zoneID.isOwn:
+                    readOnly.insert(id)
+                    refused[id] = error
                 case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable, .notAuthenticated,
                      .accountTemporarilyUnavailable, .requestRateLimited, .operationCancelled:
                     problem = error
@@ -409,6 +441,11 @@ extension CKRecordServer {
                 switch error.code {
                 case .serverRecordChanged:
                     if let server = error.serverRecord, let row = decode(server) { theirs.append(row) }
+                    retry.insert(id)
+                case .zoneNotFound where zoneID.isOwn && error.userInfo[CKErrorUserDidResetEncryptedDataKey] as? Bool == true:
+                    // The user reset their encrypted data, which deleted the zone and everything in it, before a fetch
+                    // reported it. As when a fetch reports it, the zone's values are kept and sent again as new.
+                    reset.insert(zoneID)
                     retry.insert(id)
                 case .zoneNotFound where zoneID.isOwn && record.recordChangeTag == nil:
                     // A new value in a zone never created.
@@ -441,10 +478,23 @@ extension CKRecordServer {
                 // Onto nothing, so each is sent again as new.
                 for id in lost { batch.rebase(row: Row(id: id, json: nil, tag: nil)) }
                 for id in readOnly { batch.revert(id: id) }
-                for zoneID in gone { batch.delete(zone: CKRecordServer.zone(for: zoneID)) }
+                for zoneID in gone {
+                    batch.delete(zone: CKRecordServer.zone(for: zoneID))
+                    batch.save(token: nil, for: zoneID.shareKey)
+                }
+                // Onto nothing, so the zone is created again and every value in it sent again as new, the rest of them
+                // handed to the engine when this send ends. The reset took the zone's share with it.
+                for zoneID in reset {
+                    batch.rebase(zone: CKRecordServer.zone(for: zoneID))
+                    batch.save(token: nil, for: zoneID.shareKey)
+                }
             }.map(\.id))
+            // The owner's latest replaces a change undone in a zone shared read-only, without waiting for a push.
+            if !readOnly.isEmpty {
+                Task { try? await self.shared?.fetchChanges() }
+            }
             for id in unconfirmed { logger.error("\(id.type, privacy: .public) not confirmed, not sent again") }
-            // Saved as errors, so they wait for the app to save them again, even across launches. A change to a zone
+            // Saved as errors, so they wait for the app to save them again, or the next launch. A change to a zone
             // shared read-only was reverted instead.
             let failed = refused.filter { !readOnly.contains($0.key) }.mapValues(\.code)
                 .merging(unconfirmed.map { ($0, CKError.Code.invalidArguments) }) { first, _ in first }
@@ -453,7 +503,7 @@ extension CKRecordServer {
                     for (id, code) in failed { batch.save(error: Data(String(code.rawValue).utf8), for: id) }
                 }
             }
-            state.withLock { $0.zones.subtract(created) }
+            state.withLock { $0.zones.subtract(created.union(reset)) }
             for (id, error) in refused { logger.error("\(id.type, privacy: .public) refused: \(String(describing: error), privacy: .public)") }
             try track(retry)
             let sent = confirmed.map(\.id).filter { !unconfirmed.contains($0) }
@@ -476,7 +526,8 @@ extension CKRecordServer {
             }
         }
 
-        /// Saves `error` in the row for `id`, so it waits until the app saves it again, and reports it.
+        /// Saves `error` in the row for `id`, so it waits until the app saves it again or the next launch, and reports
+        /// it.
         private func refuse(_ id: Row.ID, _ error: CKError) async {
             logger.error("\(id.type, privacy: .public) refused: \(String(describing: error), privacy: .public)")
             do { try session.transaction { $0.save(error: Data(String(error.code.rawValue).utf8), for: id) } } catch {
@@ -536,6 +587,21 @@ extension CKRecordZone.ID {
 
     /// The key of the zone's database in the token and among the engines.
     var key: String { isOwn ? "private" : "shared" }
+
+    /// The key of the zone's share among the server's tokens.
+    var shareKey: String { "share/\(ownerName)/\(zoneName)" }
+}
+
+extension CKShare {
+    /// The share archived, to keep as a token, or `nil` when it cannot be.
+    var archived: Data? {
+        try? NSKeyedArchiver.archivedData(withRootObject: self, requiringSecureCoding: true)
+    }
+
+    /// The share archived in `data`, or `nil` when it holds none.
+    static func unarchived(from data: Data) -> CKShare? {
+        try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKShare.self, from: data)
+    }
 }
 
 private extension CKDatabase.Scope {

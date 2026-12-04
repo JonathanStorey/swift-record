@@ -7,14 +7,14 @@ public import Versioning
 ///
 /// Each field reads in its natural form: `Int64` and `Double` as numbers, `String` as a string, `Bytes` as base64
 /// text, Date/Time as seconds since 2001-01-01, so both date strategies read the same, `Asset` as its file's URL, which
-/// an `@Asset` reads and a database copies into its own folder, `Reference` as the target's id, read from its record
-/// name with the target type the schema names, a list of them as a list of ids, leaving out any of another type, and a list element by element.
-/// The `json` field's entries are added for every key without a field, since a field wins.
+/// an `@Asset` reads and a database copies into its own folder, and a list element by element. A reference or a
+/// location has no JSON, so it is not read.
+/// The `json` field's entries are added for every key without a field, since a field wins. A field in
+/// `encryptedValues` reads the same, whichever version encrypted it.
 ///
 /// The schema settles what a field cannot say for itself: an `Int64` `0` or `1` under `boolean` reads as `false` or
 /// `true`, and a `String` under `number(format: .decimal)` reads as its exact number. Nothing else is checked against
-/// the schema, so a field of another type, such as another version's, is read as it is, except a reference, which
-/// is read only when its record name is one of the target type's. System fields and locations are not read.
+/// the schema, so a field of another type, such as another version's, is read as it is. System fields are not read.
 public struct CKRecordDecoder: Sendable {
     public init() {}
 
@@ -32,8 +32,12 @@ public struct CKRecordDecoder: Sendable {
             for (key, value) in pairs { object[key] = value }
         }
         let properties = schema.properties ?? [:]
-        for key in record.allKeys() where key != "json" {
+        let encrypted = record.encryptedValues, encryptedKeys = Set(encrypted.allKeys())
+        for key in record.allKeys() where key != "json" && !encryptedKeys.contains(key) {
             if let field = record.object(forKey: key), let value = json(field, as: properties[key]) { object[key] = value }
+        }
+        for key in encryptedKeys where key != "json" {
+            if let field = encrypted.object(forKey: key), let value = json(field, as: properties[key]) { object[key] = value }
         }
 
         let encoder = JSONEncoder()
@@ -57,14 +61,8 @@ extension CKRecordDecoder {
 }
 
 private extension CKRecordDecoder {
-    /// The JSON for `field` under `schema`, or `nil` when it has none, such as a location.
+    /// The JSON for `field` under `schema`, or `nil` when it has none, such as a reference or a location.
     func json(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
-        if field is CKRecord.Reference || field is [CKRecord.Reference] {
-            guard let target = schema?.referenceTarget else { return nil }
-            if let reference = field as? CKRecord.Reference { return reference.recordID.identifier(for: target) }
-            let references = field as? [CKRecord.Reference] ?? []
-            return .array(references.compactMap { $0.recordID.identifier(for: target) })
-        }
         let schema = schema?.unwrapped
         guard let list = field as? NSArray else { return scalar(field, as: schema) }
         let items = schema?.items

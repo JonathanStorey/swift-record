@@ -3,6 +3,7 @@ public import Foundation
 public import Observation
 public import SwiftDatabase
 import Synchronization
+public import Versioning
 
 /// Syncs a `Database` with the signed-in user's iCloud through `CKSyncEngine`: one engine for the private database,
 /// which holds the user's own zones, and one for the shared database, which holds zones other users shared with them.
@@ -18,18 +19,27 @@ import Synchronization
 /// shares. Use one server, and one database, per container.
 public final class CKRecordServer: SyncableServer {
     public typealias Zone = ZoneID?
-    /// One engine's saved state, saved under its database's key: `"private"` or `"shared"`.
-    public typealias Token = CKSyncEngine.State.Serialization
+    /// What the server keeps between launches: each engine's state, encoded as JSON, under its database's key,
+    /// `"private"` or `"shared"`, and each zone's share, archived, under a key of its own.
+    public typealias Token = Data
 
     /// A CloudKit zone the app names: the user's own when `owner` is `nil`, otherwise one shared by the user whose
     /// record name is `owner`.
     ///
     /// The name `SwiftDatabase` without an owner is the default zone, which the app names `nil`.
     public struct ZoneID: Hashable, Codable, Sendable {
-        public var name: String
-        public var owner: String?
+        public let name: String
+        public let owner: String?
 
+        /// The zone named `name`, the user's own when `owner` is `nil`.
+        ///
+        /// Name a zone by an identifier, such as a UUID's text, and keep what the user typed in a value. CloudKit
+        /// accepts only an ASCII name of 1 to 255 characters, and the user's own `SwiftDatabase` is the default zone,
+        /// which the app names `nil`. Either mistake stops a debug build here. Otherwise the zone's values stay on
+        /// this device, each refused in `status.failures`, or share the default zone.
         public init(name: String, owner: String? = nil) {
+            assert(CKRecordZone.ID.accepts(name: name), "\(name) is not a zone name CloudKit accepts: ASCII, from 1 to 255 characters.")
+            assert(owner != nil || name != CKRecordServer.defaultZoneName, "The user's own \(name) zone is the default zone. Name it nil.")
             self.name = name
             self.owner = owner
         }
@@ -58,6 +68,16 @@ public final class CKRecordServer: SyncableServer {
         try engines.start()
         let account = (try? await container.accountStatus()) ?? .couldNotDetermine
         await MainActor.run { [status] in status.account = account }
+    }
+
+    /// The schema of `type`, or a refusal of a type CloudKit cannot hold, which fails `Database.init` while the app is
+    /// being written rather than at the type's first send.
+    ///
+    /// A type is refused when its name is not an ASCII letter followed by ASCII letters, digits and underscores, such
+    /// as a generic type's `Box<Int>`, when it has an `@Asset` below its top level, or when it has an `@Encrypted` value
+    /// that would be sent in the plain `json` field.
+    public func schema(for type: any Codable.Type) throws -> JSONSchema {
+        try JSONSchema(record: type)
     }
 
     /// Fetches every change now, from the private database, then the shared one, and throws what fails.
@@ -110,6 +130,18 @@ public final class CKRecordServer: SyncableServer {
         if !zoneID.isOwn { try await engines.shared?.fetchChanges() }
     }
 
+    /// What the user may do in `zone`: `.readWrite` in a zone of their own, and in a zone another user shared, what
+    /// its share last fetched allows them, or `.unknown` until the share arrives or before the database starts.
+    ///
+    /// Let the user edit only where they may write. An edit that slips through to a read-only zone is refused by
+    /// iCloud and undone, and the zone is fetched at once, so the owner's latest replaces it.
+    public func permission(for zone: ZoneID?) -> CKShare.ParticipantPermission {
+        let zoneID = Self.zoneID(for: zone)
+        guard !zoneID.isOwn else { return .readWrite }
+        guard let token = try? engines.withLock({ $0 })?.session.token(for: zoneID.shareKey) else { return .unknown }
+        return CKShare.unarchived(from: token)?.currentUserParticipant?.permission ?? .unknown
+    }
+
     /// Accepts a share the user opened, such as in `windowScene(_:userDidAcceptCloudKitShareWith:)`, and fetches its
     /// zone, whose values then arrive under a `ZoneID` with the sharer as `owner`.
     public func accept(_ metadata: CKShare.Metadata) async throws {
@@ -153,7 +185,7 @@ extension CKRecordServer {
         /// Each value iCloud refused for a reason that retrying will not fix, such as a record too large, and each
         /// value that cannot be made into a record, as `.invalidArguments`. A change to a zone shared read-only is
         /// undone. Any other stays pending with the error's code saved in its row, and is tried again once the app
-        /// saves it again.
+        /// saves it again, or at the next launch.
         public internal(set) var failures: [Database<CKRecordServer>.Row.ID: CKError] = [:]
 
         /// The databases fetching and sending: `"private"` or `"shared"`.
