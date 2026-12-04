@@ -165,7 +165,7 @@ extension CKRecordEncoder {
             let declared = properties.filter { Self.isFieldName($0.key) && $0.value.hasFieldType && keys?.contains($0.key) != false }
             let cleared = Array(declared.keys) + (writesJSON ? ["json"] : [])
             for key in cleared {
-                let values = properties[key].map(record.values(for:)) ?? (record as any CKRecordKeyValueSetting)
+                let values = record.values(for: properties[key])
                 if values.object(forKey: key) == nil { values.setObject(nil, forKey: key) }
             }
         }
@@ -347,8 +347,9 @@ private extension JSONSchema {
 private extension CKRecord {
     /// Where the field of a property with `schema` goes: `encryptedValues` for an `@Encrypted` one, otherwise the
     /// record itself.
-    func values(for schema: JSONSchema) -> any CKRecordKeyValueSetting {
-        schema.isEncrypted ? encryptedValues : self
+    func values(for schema: JSONSchema?) -> any CKRecordKeyValueSetting {
+        guard schema?.isEncrypted == true else { return self }
+        return encryptedValues
     }
 }
 
