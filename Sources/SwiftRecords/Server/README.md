@@ -234,14 +234,15 @@ sorted into the protocol, the database, swift-record and the app.
 - **Undoing an edit before it is sent.** A value saved back to its base has no difference left, so it is no longer
   pending, and the engine drops its save as stale when it next builds a batch.\
   **Grade: A.**
-- **What iCloud can read.** `CKRecordEncoder` writes every field as a plain CloudKit field. CloudKit encrypts those
-  at rest, but `encryptedValues` adds end-to-end encryption, which only the user's devices can read. Point-Free
-  writes every value, and its own bookkeeping, into `encryptedValues`. CloudKit fixes a field's type when the
-  schema is deployed to production, and plain or encrypted is part of that type, so this cannot be changed later
-  without new field names.\
-  **Grade: C.** *Recommendation:* before the first production deploy, write scalar, list and `json` fields through
-  `record.encryptedValues`, and read them from there. References and assets stay as they are, since CloudKit does
-  not encrypt those that way. The server never queries CloudKit, so nothing is lost.
+- **What iCloud can read.** CloudKit encrypts every field at rest, and `encryptedValues` adds end-to-end encryption,
+  which only the user's devices and the participants of a share can read. As with `CKRecord`, the choice is made per
+  property: `CKRecordEncoder` writes an `@Encrypted` property's field in `encryptedValues`, and every other field as
+  a plain field, which the CloudKit Dashboard can show and CloudKit can index. Only a top-level scalar or list of
+  scalars can be encrypted, since anything else goes in the plain `json` field, so `schema(for:)` refuses the rest
+  as the database opens, and the encoder refuses a value with no field type, such as an integer beyond `Int64`. References and assets stay as they are, since CloudKit cannot encrypt them that way.
+  Whether a field is encrypted is fixed once the schema is deployed to production, so choose before the first
+  deploy. Point-Free encrypts every value instead.\
+  **Grade: A.**
 
 ## Receiving remote changes
 
@@ -744,35 +745,33 @@ database opens. Renaming a type or changing its id's type stays a rule for the a
 
 ### swift-record
 
-1. **Encrypt every field** before the first production schema deploy, since it cannot change afterward.
-   [What iCloud can read](#sending-local-changes) (C).
-2. **Send parents before children**, and send a `referenceViolation` again while its parent is pending here.
+1. **Send parents before children**, and send a `referenceViolation` again while its parent is pending here.
    [Inserting a parent and its child together](#sending-local-changes) (C).
-3. **Send every reference with CloudKit's `.none` action.** More than 750 `.deleteSelf` references (D), a
+2. **Send every reference with CloudKit's `.none` action.** More than 750 `.deleteSelf` references (D), a
    `.deleteSelf` cycle (C), and CloudKit's own cascade (B), under
    [References across devices](#references-across-devices).
-4. **Refuse a value in a zone named like the default zone in a shipped app too.** A zone named like the default
+3. **Refuse a value in a zone named like the default zone in a shipped app too.** A zone named like the default
    zone (B), under [Zones](#zones).
-5. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, who changed
+4. **Follow the server's own changes.** Changes a fetch causes, a fetched merge over a refused value, who changed
    what, and new references to a value another device removed (B).
-6. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
+5. **Save a zone only for a value new to the server.** Saving into a zone another device removed, after a relaunch
    (C), under [Races between devices](#races-between-devices).
-7. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
+6. **Hand the engines at most a window's worth of each transaction.** A large import (C) and keeping the engines'
    state small (B).
-8. **Save a refusal only for the value that was sent.** A refusal that arrives after a newer edit (C).
-9. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
+7. **Save a refusal only for the value that was sent.** A refusal that arrives after a newer edit (C).
+8. **Fetch unreadable records again by ID**, keeping their IDs beside the engines' state. A fetched record that
    cannot be read (C) and a record that is not a value (B).
-10. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
-11. **Test removing a zone then saving into it on a device.** Removing a zone, then saving into it before the
+9. **Treat a missing parent that synced as removed.** Referencing a value another device just removed (C).
+10. **Test removing a zone then saving into it on a device.** Removing a zone, then saving into it before the
     removal is sent (C).
-12. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
+11. **Send when the app leaves the foreground, and pick up pending values when it becomes active.** The app leaves
     the foreground right after an edit (B) and an app extension (B).
-13. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
+12. **Let the app decide before a sign-out wipe.** Signing out, switching accounts, and signing out loses unsent
     changes (B).
-14. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
-15. **Smaller fixes.** Skip fetched records in a zone being removed (B), and stop saving state after a page fails
+13. **Leave `limitExceeded` out of the retry at launch.** A record over 1 MB and launching again after a refusal (B).
+14. **Smaller fixes.** Skip fetched records in a zone being removed (B), and stop saving state after a page fails
     (B).
-16. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
+15. **Test the engines on a signed-in device**, since every grade here judges the design, not a run.
 
 ### The app
 

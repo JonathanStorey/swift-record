@@ -29,6 +29,10 @@ public import Versioning
 /// Only a top-level `@Asset` or `@Reference` can be sent as a file or a reference, so a schema with one anywhere
 /// deeper throws.
 ///
+/// An `@Encrypted` property's field goes in the record's `encryptedValues`. Only a top-level scalar or list of scalars
+/// can be encrypted, so a schema with an `@Encrypted` object, dictionary or deeper value throws, and so does a value
+/// with no field type, since either would be sent in the plain `json` field.
+///
 /// Every other key goes in one `json` field, a JSON object of just those keys: a nested object or list, a key the
 /// schema does not declare, a value with no field type, such as an integer beyond `Int64`, and a name CloudKit refuses
 /// or keeps for itself.
@@ -120,8 +124,9 @@ extension CKRecordEncoder {
 }
 
 extension CKRecordEncoder {
-    /// `record` with a field for each key of `json` that has one, and the rest in its `json` field. When `clearing`,
-    /// each declared key with a field type left without a value, and the `json` field when empty, is set to `nil`.
+    /// `record` with a field for each key of `json` that has one, and the rest in its `json` field. An `@Encrypted`
+    /// property's field goes in `encryptedValues`. When `clearing`, each declared key with a field type left without a
+    /// value, and the `json` field when empty, is set to `nil`.
     ///
     /// With `keys`, only those top-level keys are set or cleared, and the `json` field only when one of them is not
     /// a field now, so a record restored from its system fields sends only what changed.
@@ -142,7 +147,9 @@ extension CKRecordEncoder {
         for (key, value) in pairs {
             if Self.isFieldName(key), let property = properties[key], let field = field(value, as: property, in: record.recordID.zoneID) {
                 fields.insert(key)
-                if keys?.contains(key) != false { record[key] = field }
+                if keys?.contains(key) != false { record.values(for: property).setObject(field, forKey: key) }
+            } else if properties[key]?.isEncrypted == true, value != .null {
+                throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "\(schema.title ?? "The type").\(key) is @Encrypted, but its value has no CloudKit field type, so it would be sent in the plain json field."))
             } else {
                 others.append((key: key, value: value))
             }
@@ -157,8 +164,9 @@ extension CKRecordEncoder {
             // Only a key with a field type can have left a field behind, so no other name reaches CloudKit's schema.
             let declared = properties.filter { Self.isFieldName($0.key) && $0.value.hasFieldType && keys?.contains($0.key) != false }
             let cleared = Array(declared.keys) + (writesJSON ? ["json"] : [])
-            for key in cleared where record.object(forKey: key) == nil {
-                record.setObject(nil, forKey: key)
+            for key in cleared {
+                let values = properties[key].map(record.values(for:)) ?? (record as any CKRecordKeyValueSetting)
+                if values.object(forKey: key) == nil { values.setObject(nil, forKey: key) }
             }
         }
         return record
@@ -243,6 +251,12 @@ extension JSONSchema {
         return nil
     }
 
+    /// Whether an `@Encrypted` marks this schema, so its field goes in a record's `encryptedValues`.
+    var isEncrypted: Bool {
+        for case .keyword(let name, let values) in annotations where name == "cloudkit" && values.contains("encrypted") { return true }
+        return false
+    }
+
     /// An object's schema for each property, by name, or `nil` when it is not an object.
     var properties: [String: JSONSchema]? {
         guard case .object(let properties, _) = self else { return nil }
@@ -264,10 +278,14 @@ extension JSONSchema {
     }
 
     /// Throws `EncodingError.invalidValue` when a record cannot hold values of this schema: one with an `@Asset` or
-    /// `@Reference` below its top level, which cannot be sent as a file or a reference, or with more than one parent,
-    /// or a list marked as one.
+    /// `@Reference` below its top level, which cannot be sent as a file or a reference, with an `@Encrypted` value that
+    /// has no field type or sits below its top level, which would be sent in the plain `json` field, or with more than
+    /// one parent, or a list marked as one.
     func checkRecord() throws {
         let properties = self.properties ?? [:]
+        for (key, property) in properties where property.unwrapped.holdsEncrypted || property.isEncrypted && !property.hasFieldType {
+            throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type").\(key) holds an @Encrypted value that CloudKit would send in the plain json field. Only a top-level scalar or list of scalars can be encrypted."))
+        }
         for (keyword, wrapper) in [("asset", "@Asset"), ("reference", "@Reference")]
         where json.count(of: "x-" + keyword) != properties.values.count(where: { $0.annotations.contains(.keyword(keyword)) }) {
             throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has a \(wrapper) below its top level. Only a top-level property can hold one."))
@@ -296,6 +314,19 @@ private extension JSONSchema {
         }
     }
 
+    /// Whether an `@Encrypted` marks this schema or any schema inside it.
+    var holdsEncrypted: Bool {
+        if isEncrypted { return true }
+        switch self {
+        case .optional(let schema), .annotated(let schema, _), .array(let schema), .set(let schema), .dictionary(let schema):
+            return schema.holdsEncrypted
+        case .object(let properties, _):
+            return properties.contains { $0.value.holdsEncrypted }
+        default:
+            return false
+        }
+    }
+
     /// Whether this schema's values are a single CloudKit field value.
     var isScalar: Bool {
         switch self {
@@ -310,6 +341,14 @@ private extension JSONSchema {
             throw EncodingError.invalidValue(value, EncodingError.Context(codingPath: [], debugDescription: "\(type(of: value)) has no name to use as a record type."))
         }
         return title
+    }
+}
+
+private extension CKRecord {
+    /// Where the field of a property with `schema` goes: `encryptedValues` for an `@Encrypted` one, otherwise the
+    /// record itself.
+    func values(for schema: JSONSchema) -> any CKRecordKeyValueSetting {
+        schema.isEncrypted ? encryptedValues : self
     }
 }
 

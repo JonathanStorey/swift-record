@@ -56,8 +56,53 @@ struct PropertyWrapperTests {
     @Test func aRecordKeepsTheWrappedValues() throws {
         let record = try CKRecordEncoder().encode(note, recordID: .init(recordName: "1"))
         #expect(record["title"] as? String == "T")
-        #expect(record["body"] as? String == "B")
         #expect(record["subtitle"] == nil)
+        #expect(record.encryptedValues["body"] as? String == "B", "An encrypted field goes in encryptedValues.")
         #expect(try CKRecordDecoder().decode(Note.self, from: record) == note)
+    }
+
+    @Test func anEncryptedOptionalIsSetAndClearedInEncryptedValues() throws {
+        var filled = note
+        filled.memo = "M"
+        let encoder = CKRecordEncoder()
+        let base = try encoder.encode(filled, recordID: .init(recordName: "1"))
+        #expect(base.encryptedValues["memo"] as? String == "M")
+        let cleared = try encoder.encode(note, systemFields: base.systemFields)
+        #expect(cleared.encryptedValues["memo"] == nil)
+        #expect(cleared.encryptedValues.changedKeys().contains("memo"), "Saving sends the removal.")
+        #expect(try CKRecordDecoder().decode(Note.self, from: cleared) == note)
+    }
+
+    @Test func onlyChangedEncryptedKeysAreInTheDifference() throws {
+        var edited = note
+        edited.body = "C"
+        let encoder = CKRecordEncoder()
+        let base = try encoder.encode(note, recordID: .init(recordName: "1"))
+        let difference = try encoder.encode(edited, systemFields: base.systemFields).difference(from: base)
+        #expect(difference.encryptedValues["body"] as? String == "C")
+        #expect(Set(difference.encryptedValues.allKeys()) == ["body"])
+    }
+
+    struct Inner: Codable { var text: String }
+    struct SecretObject: Codable { @Encrypted var inner: Inner }
+    struct SecretDictionary: Codable { @Encrypted var scores: [String: Int] }
+    struct Card: Codable { @Encrypted var text: String }
+    struct Deck: Codable { var cards: [Card] }
+
+    @Test func anEncryptedValueTheJSONFieldWouldHoldThrows() {
+        for type in [SecretObject.self, SecretDictionary.self, Deck.self] as [any Codable.Type] {
+            #expect(throws: EncodingError.self, "\(type)") { try JSONSchema(record: type) }
+        }
+        #expect(throws: Never.self) { try JSONSchema(record: Note.self) }
+    }
+
+    struct Size: Codable { @Encrypted var bytes: UInt64 }
+
+    @Test func anEncryptedValueWithoutAFieldTypeThrows() throws {
+        let record = try CKRecordEncoder().encode(Size(bytes: 1), recordID: .init(recordName: "1"))
+        #expect(record.encryptedValues["bytes"] as? Int64 == 1)
+        #expect(throws: EncodingError.self, "Beyond Int64, it would go in the plain json field.") {
+            try CKRecordEncoder().encode(Size(bytes: .max), recordID: .init(recordName: "1"))
+        }
     }
 }
