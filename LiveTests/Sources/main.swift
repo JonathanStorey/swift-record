@@ -66,6 +66,12 @@ func runScenarios() async -> Int32 {
         return 2
     }
 
+    // Zones an earlier run left behind, such as one that stopped early, are removed first.
+    if let leftovers = try? await container.privateCloudDatabase.allRecordZones().map(\.zoneID).filter({ $0.zoneName.hasPrefix("Live-") }), !leftovers.isEmpty {
+        _ = try? await container.privateCloudDatabase.modifyRecordZones(saving: [], deleting: leftovers)
+        print("Removed \(leftovers.count) zone(s) left by earlier runs")
+    }
+
     let run: String = String(UUID().uuidString.prefix(8))
     /// Each scenario's own zone, so a failure never spills into the next.
     var zone = Zone("Live-\(run)")
