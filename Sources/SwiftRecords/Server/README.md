@@ -57,9 +57,11 @@ sorted into the protocol, the database, swift-record and the app.
   `nextRecordZoneChangeBatch` receives. The record's fields are the value's top-level keys, as `CKRecordEncoder`
   writes them, and everything else is in one `json` field.
 - **References are records of their own.** A value's record holds nothing about its references. Each reference is a
-  `Reference` record whose `source` and `target` are `CKRecord.Reference` fields to the records of the values at
-  each end, with action `.none`, so CloudKit never deletes what the database did not, and whose `sourcePath` and
-  `targetPath` name the property at each end. Its `timestamp` stays a number, so it round-trips exactly.
+  `Reference` record whose `source` and `target` are `String` fields holding the record names of the values at each
+  end, such as `Note:"1"`, and whose `sourcePath` and `targetPath` name the property at each end, so the Console
+  shows and queries them. They are not `CKRecord.Reference` fields: CloudKit checks that such a field's record
+  exists when it saves, so a reference sent before its value, or after the value was deleted elsewhere, would be
+  refused, and uploads would need an order. Its `timestamp` stays a number, so it round-trips exactly.
 - **Zones carry their owner.** The database's `Zone { name, owner? }` names a zone. `.default` is the user's own zone
   named `Default`. A zone without an owner is another of the user's own zones, and one with an owner is a zone
   another user shared with them, which only the server makes, through `session.zone(named:owner:)`. Every zone is a custom zone, since CloudKit's default zone cannot report changes or be

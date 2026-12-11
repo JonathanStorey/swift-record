@@ -14,10 +14,11 @@ extension CKRecordEncoder {
     ///
     /// The record's `modifiedField` holds when the value was last modified here, which `CKRecordDecoder` hands back.
     ///
-    /// A database reference, a `Reference` snapshot, holds each end as a `CKRecord.Reference` field named `source` or
-    /// `target`, to the record of the value at that end, with the property holding it in `sourcePath` or `targetPath`.
-    /// Its action is `.none`, so CloudKit never deletes anything the database did not. The value records themselves
-    /// hold nothing about their references.
+    /// A database reference, a `Reference` snapshot, holds each end as a `String` field named `source` or `target`, the
+    /// name of the record of the value at that end, such as `Note:"1"`, with the property holding it in `sourcePath` or
+    /// `targetPath`, so the CloudKit Console shows and queries them. They are not `CKRecord.Reference` fields, which
+    /// CloudKit refuses to save before the record they point at, so uploads never need an order. The value records
+    /// themselves hold nothing about their references.
     ///
     /// - Throws: `EncodingError.invalidValue` when `snapshot` is a removal, which has no record to send, and whatever
     ///   the base `encode` throws.
@@ -49,7 +50,7 @@ extension CKRecordEncoder {
                   case .string(let id)? = end.first(where: { $0.key == "id" })?.value
             else { continue }
             let path: JSONRepresentation? = end.first(where: { $0.key == "path" })?.value
-            record[key] = CKRecord.Reference(recordID: CKRecord.ID(recordName: "\(type):\(id)", zoneID: zoneID), action: .none)
+            record[key] = "\(type):\(id)"
             if case .string(let path)? = path { record[key + "Path"] = path } else { record[key + "Path"] = nil }
         }
         record[CKRecord.modifiedField] = snapshot.modified
@@ -60,7 +61,7 @@ extension CKRecordEncoder {
 extension CKRecord {
     /// The record type of a database reference, `Relationship.Reference`.
     static let referenceType: RecordType = "Reference"
-    /// The keys of a database reference's ends, each written as a `CKRecord.Reference` field.
+    /// The keys of a database reference's ends, each written as a field holding its value's record name.
     static let referenceEnds: Set<String> = ["source", "target"]
 }
 

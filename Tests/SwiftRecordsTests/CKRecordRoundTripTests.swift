@@ -132,8 +132,8 @@ struct CKRecordRoundTripTests {
     }
 }
 
-/// A reference between values, which travels as a `Reference` record whose ends are `CKRecord.Reference` fields, while
-/// the values' own records hold nothing about it.
+/// A reference between values, which travels as a `Reference` record whose ends are fields holding their values'
+/// record names, while the values' own records hold nothing about it.
 struct CKRecordReferenceRoundTripTests {
     struct Folder: Codable, Identifiable {
         var id: String
@@ -155,7 +155,7 @@ struct CKRecordReferenceRoundTripTests {
         return (database, cloud)
     }
 
-    @Test func eachEndIsACloudKitReferenceToItsValuesRecord() async throws {
+    @Test func eachEndNamesItsValuesRecord() async throws {
         let store = RecordCloud.Store()
         let sender = try await device(store)
         let folder = Folder(id: "f1", name: "Work"), note = Note(id: "n1", title: "Hello")
@@ -164,12 +164,8 @@ struct CKRecordReferenceRoundTripTests {
 
         let records: [CKRecord] = store.records.withLock { Array($0.values) }
         let reference = try #require(records.first { $0.recordType == "Reference" })
-        let source = try #require(reference["source"] as? CKRecord.Reference)
-        let target = try #require(reference["target"] as? CKRecord.Reference)
-        #expect(source.recordID.recordName == #"Folder:"f1""#)
-        #expect(target.recordID.recordName == #"Note:"n1""#)
-        #expect(source.recordID.zoneID == reference.recordID.zoneID && target.recordID.zoneID == reference.recordID.zoneID)
-        #expect(source.action == .none && target.action == .none, "CloudKit never deletes what the database did not.")
+        #expect(reference["source"] as? String == #"Folder:"f1""#)
+        #expect(reference["target"] as? String == #"Note:"n1""#, "Text, not a CKRecord.Reference, which CloudKit refuses before its target exists.")
         #expect(reference["sourcePath"] as? String == "notes")
         #expect(reference["targetPath"] as? String == "folder")
         #expect(!((reference["json"] as? String) ?? "").contains("source"), "The ends are fields, not JSON.")

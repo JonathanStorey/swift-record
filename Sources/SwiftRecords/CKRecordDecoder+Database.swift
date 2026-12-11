@@ -6,7 +6,7 @@ public import Versioning
 extension CKRecordDecoder {
     /// The snapshot `record` brings as `id`, with its system fields as the tag, and when it was modified: on the device
     /// that saved it, as its `modifiedField` holds, or else when CloudKit saved it. A database reference's ends come
-    /// back from their `CKRecord.Reference` fields.
+    /// back from their record-name fields.
     ///
     /// - Throws: whatever the base `decode` throws.
     public func decode<Server: SyncableServer>(_ record: CKRecord, as id: Database<Server>.Snapshot.ID, schema: JSONSchema) throws -> Database<Server>.Snapshot
@@ -17,12 +17,11 @@ extension CKRecordDecoder {
         copy[CKRecord.modifiedField] = nil
         var json: Data = try decode(copy, schema: schema)
         if record.recordType == CKRecord.referenceType, case .object(var pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) {
-            // Each end comes back from its `CKRecord.Reference` field, as the JSON object the encoder took it from. A
-            // record saved before ends had fields keeps them in its `json` field instead.
+            // Each end comes back from its field, the record name of its value, as the JSON object the encoder took it
+            // from. A record saved before ends had fields keeps them in its `json` field instead.
             for key in CKRecord.referenceEnds {
                 pairs.removeAll { $0.key == key + "Path" }
-                guard let reference = record[key] as? CKRecord.Reference else { continue }
-                let name: String = reference.recordID.recordName
+                guard let name = record[key] as? String else { continue }
                 guard let separator = name.firstIndex(of: ":") else { continue }
                 var end: JSONRepresentation.Object = [(key: "id", value: .string(String(name[name.index(after: separator)...]))),
                                                       (key: "type", value: .string(String(name[..<separator])))]
