@@ -318,7 +318,7 @@ extension CKRecord {
     }
 }
 
-/// Reads a record's archive with `tag` as its change tag.
+/// Reads a record's archive with `tag` as its change tag, under the key `CKRecord(coder:)` reads it from, `"ETag"`.
 private final class TaggingUnarchiver: NSKeyedUnarchiver {
     var tag: String?
 
@@ -328,8 +328,13 @@ private final class TaggingUnarchiver: NSKeyedUnarchiver {
         isTag(key) ? tag.map { $0 as NSString } : super.decodeObject(forKey: key)
     }
 
-    override func decodeObject(of classes: [AnyClass]?, forKey key: String) -> Any? {
-        isTag(key) ? tag.map { $0 as NSString } : super.decodeObject(of: classes, forKey: key)
+    override func __decodeObject(ofClasses classes: Set<AnyHashable>?, forKey key: String) -> Any? {
+        isTag(key) ? tag.map { $0 as NSString } : super.__decodeObject(ofClasses: classes, forKey: key)
+    }
+
+    /// A record with a tag is one the server holds, so a save of it updates rather than inserts.
+    override func decodeBool(forKey key: String) -> Bool {
+        key == "KnownToServer" ? tag != nil : super.decodeBool(forKey: key)
     }
 
     override func containsValue(forKey key: String) -> Bool {
