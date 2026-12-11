@@ -6,6 +6,9 @@ options:
 packages:
   swift-record:
     path: ..
+  swift-database:
+    url: https://github.com/JonathanStorey/swift-database
+    branch: main
 targets:
   SwiftRecordsLive:
     type: application
@@ -14,6 +17,8 @@ targets:
     dependencies:
       - package: swift-record
         product: SwiftRecords
+      - package: swift-database
+        product: SwiftDatabaseTesting
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jonathanstorey.example.SwiftRecordsLive

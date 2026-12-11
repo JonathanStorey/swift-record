@@ -4,6 +4,8 @@
 set -e
 cd "$(dirname "$0")"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+# The packages follow branches, so resolve them fresh each run rather than from the revisions Xcode last pinned.
+rm -f SwiftRecordsLive.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 xcodebuild -project SwiftRecordsLive.xcodeproj -scheme SwiftRecordsLive -configuration Debug \
     -derivedDataPath .build/DerivedData -allowProvisioningUpdates -skipMacroValidation -skipPackagePluginValidation \
     build -quiet

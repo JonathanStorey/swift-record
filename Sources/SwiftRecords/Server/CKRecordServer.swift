@@ -59,12 +59,28 @@ public final class CKRecordServer: SyncableServer {
     /// A server for `container`.
     public init(container: CKContainer = .default()) {
         self.service = container
+        self.refetchesEverything = false
+    }
+
+    /// A server for `container` whose every fetch starts its engines from nothing, so it reads everything iCloud holds
+    /// rather than what changed, for a live test running two devices in one process.
+    ///
+    /// An engine leaves out what its own device changed, and two servers in one process are one device, so neither
+    /// would see the other's changes. A fetch from nothing lists every record that exists, so it sees them, though
+    /// never a deletion. Never use it in an app.
+    @_spi(Testing) public init(container: CKContainer, refetchesEverything: Bool) {
+        self.service = container
+        self.refetchesEverything = refetchesEverything
     }
 
     /// A server whose account and engines come from `service`, such as a test's stand-in for iCloud.
     init(service: any Service) {
         self.service = service
+        self.refetchesEverything = false
     }
+
+    /// Whether each fetch starts the engines from nothing, for a live test.
+    let refetchesEverything: Bool
 
     /// Starts an engine for the private database and one for the shared database, from the state last saved.
     ///
@@ -99,6 +115,7 @@ public final class CKRecordServer: SyncableServer {
     ///
     /// A partial failure is not thrown: the engine reports each record it holds as an event, which settles it.
     public func fetchChanges(into session: Database<CKRecordServer>.Session) async throws {
+        if refetchesEverything { try started().startOver() }
         var fetched: Set<ObjectIdentifier> = []
         while let engine = try started().all.first(where: { !fetched.contains(ObjectIdentifier($0)) }) {
             fetched.insert(ObjectIdentifier(engine))
