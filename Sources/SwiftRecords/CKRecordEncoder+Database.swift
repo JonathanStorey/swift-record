@@ -4,27 +4,34 @@ public import SwiftDatabase
 public import Versioning
 
 extension CKRecordEncoder {
-    /// The record that saves `row` in `zoneID`, named `<type>:<id as JSON>`.
+    /// The record that saves `snapshot` in `zoneID`, named `<type>:<id as JSON>`.
     ///
-    /// A row whose `tag` holds the system fields of that same record restores it, which CloudKit updates. When the
-    /// row also has a `revert`, as a pending row does, only the top-level keys the `revert` names are set or cleared,
+    /// A snapshot whose `tag` holds the system fields of that same record restores it, which CloudKit updates. When the
+    /// snapshot also has a `patch`, as a pending one does, only the top-level keys the patch names are set or cleared,
     /// so CloudKit sends only what changed, keeps what another device changed since, and uploads an unchanged asset
-    /// only once. Any other row is a new record, which CloudKit creates, or refuses with `serverRecordChanged` when
-    /// it already has one, whose system fields then make a tag that works.
+    /// only once. Any other snapshot is a new record, which CloudKit creates, or refuses with `serverRecordChanged`
+    /// when it already has one, whose system fields then make a tag that works.
     ///
-    /// - Throws: `EncodingError.invalidValue` when `row` is a removal, which has no record to send, and whatever the
-    ///   base `encode` throws.
-    public func encode<Server: SyncableServer>(_ row: Database<Server>.Row, in zoneID: CKRecordZone.ID = CKRecordZone.default().zoneID, schema: JSONSchema) throws -> CKRecord {
-        guard let json = row.json else {
-            throw EncodingError.invalidValue(row.id.type, EncodingError.Context(codingPath: [], debugDescription: "A removal has no record to send."))
+    /// The record's `modifiedField` holds when the value was last modified here, which `CKRecordDecoder` hands back.
+    ///
+    /// - Throws: `EncodingError.invalidValue` when `snapshot` is a removal, which has no record to send, and whatever
+    ///   the base `encode` throws.
+    public func encode<Server: SyncableServer>(_ snapshot: Database<Server>.Snapshot, in zoneID: CKRecordZone.ID, schema: JSONSchema) throws -> CKRecord
+    where Server.Tag == CKRecord.SystemFields {
+        guard let json = snapshot.json else {
+            throw EncodingError.invalidValue(snapshot.id.type, EncodingError.Context(codingPath: [], debugDescription: "A removal has no record to send."))
         }
-        let recordID = try CKRecord.ID(type: row.id.type, id: row.id.id, zoneID: zoneID)
-        guard let restored = row.tag.flatMap(CKRecord.SystemFields.init).map(CKRecord.init(systemFields:)),
-              restored.recordID == recordID, restored.recordType == row.id.type
+        let recordID = try CKRecord.ID(type: snapshot.id.type, id: snapshot.id.id, zoneID: zoneID)
+        guard let restored = snapshot.tag.map(CKRecord.init(systemFields:)),
+              restored.recordID == recordID, restored.recordType == snapshot.id.type
         else {
-            return try encode(json, recordType: row.id.type, recordID: recordID, schema: schema)
+            let record = try encode(json, recordType: snapshot.id.type, recordID: recordID, schema: schema)
+            record[CKRecord.modifiedField] = snapshot.modified
+            return record
         }
-        return try encode(json, into: restored, schema: schema, clearing: true, only: row.revert?.keys)
+        let record = try encode(json, into: restored, schema: schema, clearing: true, only: snapshot.patch?.keys)
+        record[CKRecord.modifiedField] = snapshot.modified
+        return record
     }
 }
 

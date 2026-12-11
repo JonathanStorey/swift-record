@@ -49,21 +49,12 @@ struct CKRecordNameTests {
         #expect(!CKRecordZone.ID.accepts(name: ""))
     }
 
-    @Test func anotherUsersDefaultZoneKeepsItsName() {
-        #expect(CKRecordServer.ZoneID(name: "SwiftDatabase", owner: "_abc").name == "SwiftDatabase")
-    }
-
     #if os(macOS)
     @Test func aRecordNameCloudKitRefusesStopsADebugBuild() async {
         await #expect(processExitsWith: .failure) {
             let recordID = CKRecord.ID(recordName: #"Note:"café""#)
             _ = try? CKRecordEncoder().encode(Data(#"{"id":"café"}"#.utf8), recordType: "Note", recordID: recordID, schema: .object([]))
         }
-    }
-
-    @Test func aZoneNameCloudKitRefusesStopsADebugBuild() async {
-        await #expect(processExitsWith: .failure) { _ = CKRecordServer.ZoneID(name: "Café") }
-        await #expect(processExitsWith: .failure) { _ = CKRecordServer.ZoneID(name: "SwiftDatabase") }
     }
     #endif
 }

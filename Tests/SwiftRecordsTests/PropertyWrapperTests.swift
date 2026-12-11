@@ -4,30 +4,20 @@ import Foundation
 import Testing
 import Versioning
 
-/// The CloudKit property wrappers, which annotate the schema and leave the JSON as it is.
+/// The CloudKit property wrapper, which annotates the schema and leave the JSON as it is.
 struct PropertyWrapperTests {
     struct Note: Codable, Equatable {
-        @Indexed var title: String
-        @Indexed var count: Int
-        @Indexed var created: Date
-        @Indexed var tags: [String]
-        @Indexed var subtitle: String?
+        var title: String
+        var count: Int
+        var created: Date
+        var tags: [String]
+        var subtitle: String?
         @Encrypted var body: String
         @Encrypted var memo: String?
         var plain: String
     }
 
     let note = Note(title: "T", count: 1, created: Date(timeIntervalSinceReferenceDate: 0), tags: ["a"], subtitle: nil, body: "B", memo: nil, plain: "P")
-
-    @Test func indexedChoosesEveryIndexItsTypeAllows() throws {
-        let text = try JSONSchema(for: Note.self).description
-        #expect(text.contains(#""title":{"type":"string","x-cloudkit":["queryable","searchable","sortable"]}"#))
-        #expect(text.contains(#""count":{"type":"integer","x-cloudkit":["queryable","sortable"]}"#))
-        #expect(text.contains(#""x-cloudkit":["queryable","sortable"]}"#), "A Date is queryable and sortable.")
-        #expect(text.contains(#""tags":{"type":"array","items":{"type":"string"},"x-cloudkit":"queryable"}"#))
-        #expect(text.contains(#""subtitle":{"type":"string","x-cloudkit":["queryable","searchable","sortable"]}"#), "An optional looks through to its value.")
-        #expect(text.contains(#""plain":{"type":"string"}"#))
-    }
 
     @Test func encryptedAnnotatesItsProperty() throws {
         let text = try JSONSchema(for: Note.self).description

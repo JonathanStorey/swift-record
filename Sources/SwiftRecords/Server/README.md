@@ -26,21 +26,26 @@ sorted into the protocol, the database, swift-record and the app.
 ## How the pieces fit
 
 - **The database is the source of truth.** Each value is one row in the `values` table. The row holds the current JSON
-  in `value`, the difference back to the last synced JSON (its *base*) in `revert`, the server's version of that base
-  in `tag`, and the server's last refusal in `error`. A row with a `revert` is *pending*: it has changes to send.
-- **The tag is the record's system fields.** `tag` holds the archived system fields of the record CloudKit last
-  confirmed or sent, which include its change tag. Sending without them would make every save look stale.
+  in `value`, the last synced JSON (its *base*) in `base`, the server's version of that base in `tag`, when it was last
+  modified in `modified`, and the server's last refusal in `error`. A row with a `base` is *pending*: it has changes
+  to send. Each snapshot hands the server its `patch`, the keys that changed since the base.
+- **The tag is the record's system fields.** `CKRecordServer.Tag` is `CKRecord.SystemFields`, the system fields of the
+  record CloudKit last confirmed or sent, which include its change tag. Sending without them would make every save
+  look stale.
+- **The record carries when its value was modified.** The `SD_modified` field holds the snapshot's `modified` date, so
+  where two devices changed the same key, the later edit wins. A record saved without it falls back to its
+  `modificationDate`.
 - **The server writes through a session.** `CKRecordServer` never touches SQLite. It writes through
   `session.transaction { batch in ... }`, where each operation is named for the columns it writes:
-  - `merge(row:)` saves a value the server sent. Its JSON becomes the base and its tag the `tag`, and local changes are
+  - `merge(snapshot:)` saves a value the server sent. Its JSON becomes the base and its tag the `tag`, and local changes are
     merged on top.
-  - `rebase(row:)` moves the base to the JSON that was sent and the `tag` to the new one, and leaves `value` alone.
-    Whatever `value` holds beyond the new base stays pending. A row without JSON or tag moves the base to nothing, so
+  - `rebase(snapshot:)` moves the base to the JSON that was sent and the `tag` to the new one, and leaves `value` alone.
+    Whatever `value` holds beyond the new base stays pending. `rebase(id:)` moves the base to nothing, so
     the value is sent again as new.
   - `revert(id:)` sets `value` back to the base and drops the pending change. A value that never synced is deleted.
   - `delete(id:)`, `delete(zone:)` and `deleteAll()` delete rows. `deleteAll()` deletes the tokens too.
   - `rebase(zone:)` and `rebaseAll()` move every base to nothing, so everything is sent again as new.
-  - `save(error:for:)` saves a refusal, and `save(token:for:)` saves an engine's state.
+  - `save(failure:for:)` saves a refusal, a `CKRecordServer.Failure` holding its `CKError.Code`, and `save(token:for:)` saves an engine's state.
 - **There are two engines, one per database.** The private engine syncs the user's own zones, and the shared engine
   syncs zones others shared with them. Each engine's state is saved as a token under `"private"` or `"shared"` after
   every `stateUpdate` event, and each zone's share is kept as a token of its own.
@@ -51,9 +56,9 @@ sorted into the protocol, the database, swift-record and the app.
   `<type>:<id as JSON>`, such as `Note:"42"`, so the type can be recovered from a record ID alone, which is all
   `nextRecordZoneChangeBatch` receives. The record's fields are the value's top-level keys, as `CKRecordEncoder`
   writes them, and everything else is in one `json` field.
-- **Zones carry their owner.** `ZoneID { name, owner? }` names a zone. `nil` is the user's own zone named
-  `SwiftDatabase`. A `ZoneID` without an owner is another of the user's own zones, and one with an owner is a zone
-  that user shared with them. Every zone is a custom zone, since CloudKit's default zone cannot report changes or be
+- **Zones carry their owner.** The database's `Zone { name, owner? }` names a zone. `.default` is the user's own zone
+  named `Default`. A zone without an owner is another of the user's own zones, and one with an owner is a zone
+  another user shared with them, which only the server makes, through `session.zone(named:owner:)`. Every zone is a custom zone, since CloudKit's default zone cannot report changes or be
   shared.
 
 ## Engine rules this design follows
@@ -140,14 +145,14 @@ sorted into the protocol, the database, swift-record and the app.
 
 ## Sending local changes
 
-- **Inserting a new value.** The row is pending against nothing, so its `revert` names every key. The database's
+- **Inserting a new value.** The row is pending against nothing, so its `patch` names every key. The database's
   observer hands it to the engine for its zone. A new record is made with every key, and the engine creates it.\
   **Grade: A.**
 - **Inserting into one of the user's own zones for the first time.** The private engine is also asked to save the
   zone. If the save reaches the server before the zone does, the server answers `zoneNotFound`, the zone is saved,
   and the value is sent again.\
   **Grade: A.**
-- **Editing a synced value.** The `revert` names only the top-level keys that changed. The record is restored from
+- **Editing a synced value.** The `patch` names only the top-level keys that changed. The record is restored from
   the `tag`, and only those keys are set, so CloudKit sends only them.\
   **Grade: A.**
 - **Clearing an optional.** The key is gone from the JSON, so its field is set to `nil`, and the `json` field is
@@ -166,7 +171,7 @@ sorted into the protocol, the database, swift-record and the app.
   is when the engine asks for it. Five edits made before the engine sends become one record.\
   **Grade: A.**
 - **Editing while an upload is in flight.** The server confirms the JSON that was sent, not what the app saved since.
-  `rebase(row:)` moves the base to what was sent, so the later edit stays pending and is sent next. It is never lost,
+  `rebase(snapshot:)` moves the base to what was sent, so the later edit stays pending and is sent next. It is never lost,
   and never merged twice.\
   **Grade: A.**
 - **Deleting a synced value.** The row keeps no JSON and stays pending as a removal, and the engine deletes the
@@ -323,7 +328,7 @@ This table shows how the server answers each one.
 | Any other, such as `invalidArguments` or `serverRejectedRequest` | CloudKit refused the record for good | Refuses it. | A |
 | A fetch that fails | Any error while fetching | Reports it in `status.error` and logs it. The engine fetches again later. | A |
 
-*Refuses* means the error's code is saved in the row's `error` column, the value appears in `status.failures` and
+*Refuses* means the error's code is saved as a `Failure` in the row's `error` column, the value appears in `status.failures` and
 the log, and it stays pending without being sent again until the app saves it again or launches again. Each launch
 clears the saved errors and tries those values once more, so a refusal whose cause was fixed, such as a schema
 deployed since, heals on its own, while a value CloudKit will never accept costs one attempt per launch.
@@ -332,9 +337,9 @@ refused change to try again.
 
 ## Zones
 
-- **The default zone.** `nil` is the user's own zone named `SwiftDatabase`, created on its first save.\
+- **The default zone.** `Zone.default` is the user's own zone named `Default`, created on its first save.\
   **Grade: A.**
-- **Another zone of the user's.** `ZoneID(name: "Work")` is created on its first save, like the default zone.\
+- **Another zone of the user's.** `Zone("Work")` is created on its first save, like the default zone.\
   **Grade: A.**
 - **Removing one of the user's zones.** `server.remove(zone:)` deletes the zone's values here and asks the private
   engine to delete the zone on the server, which removes it from every device. A pending save of the zone is
@@ -367,17 +372,10 @@ refused change to try again.
 - **A zone save that fails for a while.** The zone is forgotten as created, so it is saved again with its next value.\
   **Grade: A.**
 - **A zone CloudKit will not create.** A zone name must be ASCII and at most 255 characters, so a zone named from
-  what a user typed, such as `"Café"`, cannot be created. `ZoneID.init(name:owner:)` asserts on such a name, so it
-  stops a debug build where it is made. In a shipped app the zone is never saved, and the encoder refuses each of its
-  values, so they stay on this device, unseen by iCloud, and show in `status.failures`. The database itself is
-  untouched.\
-  **Grade: B.** *Recommendation:* name a zone by an identifier, such as a UUID's text, and keep what the user typed
+  what a user typed, such as `"Café"`, cannot be created. `Zone.init(_:)` traps on such a name, so it is
+  caught where it is made, in every build.\
+  **Grade: A.** *Recommendation:* name a zone by an identifier, such as a UUID's text, and keep what the user typed
   in a value.
-- **A zone named like the default zone.** The app names the user's default zone `nil`, which the server saves as
-  the zone `SwiftDatabase`. `ZoneID(name: "SwiftDatabase")` without an owner names that same CloudKit zone, so
-  `ZoneID.init(name:owner:)` asserts on it. In a shipped app, each record fetched from it comes back in the default
-  zone, so one record can become two values here, one under each name.\
-  **Grade: B.** *Recommendation:* have the server refuse such a value in a shipped app too.
 - **Wiping data only here.** There is no local-only wipe for the app. Deleting the database file loses nothing on the
   server, so a fresh database fetches it all back. Others have been surprised by this. To remove data everywhere,
   delete the values or the zone.\
@@ -391,8 +389,8 @@ refused change to try again.
   child only when it has one parent.\
   **Grade: A.**
 - **Accepting a share.** Call `server.accept(metadata)` from the scene delegate. The shared engine fetches the zone,
-  and its values arrive under a `ZoneID` whose `owner` is the sharer's record name. Their default zone arrives as
-  `ZoneID(name: "SwiftDatabase", owner: ...)`.\
+  and its values arrive under a `Zone` whose `owner` is the sharer's record name. Their default zone arrives as
+  `Zone` named `Default` with that owner.\
   **Grade: A.**
 - **A participant edits.** The change goes to the shared database through the shared engine, and reaches the owner as
   any other change does.\

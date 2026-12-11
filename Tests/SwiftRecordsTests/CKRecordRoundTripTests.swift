@@ -19,7 +19,7 @@ struct CKRecordRoundTripTests {
     }
 
     let item = CKRecordEncoderTests().item
-    let id = RecordCloud.Row.ID(type: "Item", id: "42", zone: nil)
+    let id = RecordCloud.Snapshot.ID(type: "Item", id: "42", zone: .default)
     let name = #"Item:"42""#
 
     /// A device's database, started, syncing with `store`.
@@ -42,17 +42,17 @@ struct CKRecordRoundTripTests {
         let (database, cloud) = try await device(RecordCloud.Store())
         try database.transaction { $0.insert(item) }
         let before = try #require(try cloud.stored(id))
-        #expect(before.revert != nil, "Saved and not yet synced.")
+        #expect(before.patch != nil, "Saved and not yet synced.")
 
         try await database.sync()
         let after = try #require(try cloud.stored(id))
         #expect(after.json == before.json, "The stored text is unchanged, byte for byte.")
-        #expect(after.revert == nil, "Nothing is left to send.")
+        #expect(after.patch == nil, "Nothing is left to send.")
         #expect(try database.fetch(Item.self, id: "42") == item)
 
         try await database.sync()
         let again = try #require(try cloud.stored(id))
-        #expect(again.json == after.json && again.revert == nil, "Fetching its own record back, read by the decoder, changes nothing.")
+        #expect(again.json == after.json && again.patch == nil, "Fetching its own record back, read by the decoder, changes nothing.")
     }
 
     @Test func anotherDeviceStoresTheSameText() async throws {
@@ -61,7 +61,7 @@ struct CKRecordRoundTripTests {
         let receiver = try await device(store)
         try await receiver.database.sync()
         #expect(try receiver.cloud.stored(id)?.json == sender.cloud.stored(id)?.json, "Both devices store the same text, byte for byte.")
-        #expect(try receiver.cloud.stored(id)?.revert == nil)
+        #expect(try receiver.cloud.stored(id)?.patch == nil)
         #expect(try receiver.database.fetch(Item.self, id: "42") == item)
     }
 
@@ -74,7 +74,7 @@ struct CKRecordRoundTripTests {
         try database.transaction { $0.insert(edited) }
         try await database.sync()
         #expect(cloud.sentKeys(name) == ["title", "count"], "Only the edited keys are sent.")
-        #expect(try cloud.stored(id)?.revert == nil)
+        #expect(try cloud.stored(id)?.patch == nil)
 
         let receiver = try await device(store)
         try await receiver.database.sync()
