@@ -23,12 +23,12 @@ extension CKRecordEncoder {
     ///   the base `encode` throws.
     public func encode<Server: SyncableServer>(_ snapshot: Database<Server>.Snapshot, in zoneID: CKRecordZone.ID, schema: JSONSchema) throws -> CKRecord
     where Server.Tag == CKRecord.SystemFields {
-        guard let json = snapshot.json else {
+        guard let value = snapshot.json else {
             throw EncodingError.invalidValue(snapshot.id.type, EncodingError.Context(codingPath: [], debugDescription: "A removal has no record to send."))
         }
         let recordID = try CKRecord.ID(type: snapshot.id.type, id: snapshot.id.id, zoneID: zoneID)
         // A reference's ends become fields of their own, so they leave the JSON the base `encode` writes.
-        var json: Data = json, ends: [(key: String, end: JSONRepresentation.Object)] = []
+        var json: Data = value, ends: [(key: String, end: JSONRepresentation.Object)] = []
         if snapshot.id.type == CKRecord.referenceType, case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) {
             for (key, value) in pairs where CKRecord.referenceEnds.contains(key) {
                 if case .object(let end) = value { ends.append((key, end)) }
