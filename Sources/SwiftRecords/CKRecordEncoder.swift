@@ -282,10 +282,12 @@ private extension JSONSchema {
     var holdsEncrypted: Bool {
         if isEncrypted { return true }
         switch self {
-        case .optional(let schema), .annotated(let schema, _), .array(let schema), .set(let schema), .dictionary(let schema):
+        case .optional(let schema), .annotated(let schema, _), .array(let schema), .set(let schema), .dictionary(let schema, _):
             return schema.holdsEncrypted
-        case .object(let properties, _):
+        case .object(let properties, _), .cases(let properties, _):
             return properties.contains { $0.value.holdsEncrypted }
+        case .tuple(let items):
+            return items.contains { $0.holdsEncrypted }
         default:
             return false
         }
