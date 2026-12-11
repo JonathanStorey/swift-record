@@ -22,17 +22,30 @@ struct Photo: Codable, Identifiable, Equatable {
 }
 
 /// A device: a database of its own syncing with the container.
-struct Device {
+final class Device {
     let name: String
-    let database: Database<CKRecordServer>
-    let server: CKRecordServer
+    let container: CKContainer
+    let file: URL
+    private(set) var database: Database<CKRecordServer>
+    private(set) var server: CKRecordServer
 
     init(_ name: String, container: CKContainer, in folder: URL) throws {
         let directory: URL = folder.appending(path: name)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.name = name
+        self.container = container
+        self.file = directory.appending(path: "Database.sqlite")
         self.server = CKRecordServer(container: container)
-        self.database = try Database(for: [Note.self, Photo.self], server: server, file: directory.appending(path: "Database.sqlite"))
+        self.database = try Database(for: [Note.self, Photo.self], server: server, file: file)
+    }
+
+    /// Opens the database again with a new server, as the app's next launch would.
+    ///
+    /// A sync engine fetches only once it knows something changed: from a push, or when it starts. CloudKit pushes
+    /// another device's change, never one from this Mac, so a device here learns of the other's changes by launching.
+    func relaunch() throws {
+        server = CKRecordServer(container: container)
+        database = try Database(for: [Note.self, Photo.self], server: server, file: file)
     }
 }
 
@@ -41,10 +54,11 @@ struct Failed: Error, CustomStringConvertible {
     let description: String
 }
 
-/// Syncs `device` until `condition` holds, up to `attempts` times, two seconds apart, since a record another device
-/// saved can take a moment to show in a fetch.
+/// Launches `device` again and syncs it until `condition` holds, up to `attempts` times, two seconds apart, since a
+/// record another device saved can take a moment to show in a fetch.
 func sync(_ device: Device, until condition: () throws -> Bool, attempts: Int = 10, _ what: String) async throws {
     for attempt in 1...attempts {
+        try device.relaunch()
         try await device.database.sync()
         if try condition() { return }
         if attempt < attempts { try await Task.sleep(for: .seconds(2)) }
