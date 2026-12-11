@@ -123,7 +123,6 @@ public final class CKRecordServer: SyncableServer {
             fetched.insert(ObjectIdentifier(engine))
             do { try await engine.fetch() } catch let error as CKError where error.code == .partialFailure {}
         }
-        if refetchesEverything { try started().removeUnfetched() }
     }
 
     /// Sends every pending change now, to the private database, then the shared one, and throws what fails.

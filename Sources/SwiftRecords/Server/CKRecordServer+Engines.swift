@@ -100,16 +100,23 @@ extension CKRecordServer {
 
         /// Replaces the engines with new ones that start from nothing, and hands them every pending value, so their next
         /// fetch reads everything the server holds.
+        ///
+        /// Once the private engine's fetch ends, each value the server no longer holds is deleted, as
+        /// `removeUnfetched()` describes.
         func startOver() throws(DatabaseError) {
-            try restart()
+            // Before the new engines exist, since one may start fetching as it is made.
             state.withLock { $0.refetched = [:] }
+            try restart()
             try enroll()
         }
 
-        /// Deletes each value in a zone the last fetch from nothing listed that the server no longer holds: one that
-        /// synced, has no change waiting to be sent, and did not come back. A fetch from nothing lists only what
-        /// exists, so this is how it learns of a deletion made elsewhere.
-        func removeUnfetched() throws(DatabaseError) {
+        /// Deletes each value in a zone the fetch from nothing listed that the server no longer holds: one that
+        /// synced, has no change waiting to be sent, and neither came back nor was saved since the fetch began. A
+        /// fetch from nothing lists only what exists, so this is how it learns of a deletion made elsewhere.
+        ///
+        /// It runs when the private engine reports its fetch ended, once every record the fetch brought was handled,
+        /// since an engine may deliver them after `fetchChanges()` returns.
+        private func removeUnfetched() throws(DatabaseError) {
             let refetched: [CKRecordZone.ID: Set<CKRecord.ID>]? = state.withLock { state in
                 defer { state.refetched = nil }
                 return state.refetched
@@ -184,6 +191,7 @@ extension CKRecordServer {
                     await report { $0.error = error }
                 case .didFetchChanges:
                     logger.debug("Fetch ended in \(key, privacy: .public)")
+                    if key == "private" { try removeUnfetched() }
                     await report { status in
                         status.fetching.remove(key)
                         status.lastFetch = .now
@@ -447,6 +455,11 @@ extension CKRecordServer {
             var lost: Set<Snapshot.ID> = [], readOnly: Set<Snapshot.ID> = []
             var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = [], reset: Set<CKRecordZone.ID> = []
             var problem: CKError?
+            state.withLock { state in
+                guard state.refetched != nil else { return }
+                // Saved since the fetch began, so it exists though the fetch never listed it.
+                for record in savedRecords { state.refetched?[record.recordID.zoneID, default: []].insert(record.recordID) }
+            }
             for record in savedRecords {
                 // What was sent, never what the app saved since, which stays pending. A record holds only the keys that
                 // changed, so the whole JSON comes from what was remembered, and without it the value is sent again.
