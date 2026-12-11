@@ -41,6 +41,12 @@ extension CKRecordServer {
             /// changed. A record is never sent again while it is here, since the second send would carry the tag the
             /// first replaces, which CloudKit refuses as changed on the server.
             var sending: [CKRecord.ID: Data] = [:]
+            /// During a fetch from nothing that `startOver()` began, each of the user's own zones the server listed,
+            /// with every record it sent in it, so `removeUnfetched()` finds what was deleted elsewhere.
+            var refetched: [CKRecordZone.ID: Set<CKRecord.ID>]?
+            /// The keys of the engines that started from nothing and have not finished a fetch, whose zone deletions
+            /// are the server's history rather than news.
+            var fresh: Set<String> = []
         }
 
         init(service: any Service, session: Session, status: Status) {
@@ -92,14 +98,52 @@ extension CKRecordServer {
                 "private": service.makeEngine(for: .private, from: tokens["private"], delegate: delegate),
                 "shared": service.makeEngine(for: .shared, from: tokens["shared"], delegate: delegate),
             ]
-            state.withLock { $0.engines = engines }
+            state.withLock { state in
+                state.engines = engines
+                state.fresh = Set(engines.keys.filter { tokens[$0] == nil })
+            }
         }
 
         /// Replaces the engines with new ones that start from nothing, and hands them every pending value, so their next
         /// fetch reads everything the server holds.
+        ///
+        /// Once the private engine's fetch ends, each value the server no longer holds is deleted, as
+        /// `removeUnfetched()` describes.
         func startOver() throws(DatabaseError) {
+            // Before the new engines exist, since one may start fetching as it is made.
+            state.withLock { $0.refetched = [:] }
             try restart()
             try enroll()
+        }
+
+        /// Deletes each value in a zone the fetch from nothing listed that the server no longer holds: one that
+        /// synced, has no change waiting to be sent, and neither came back nor was saved since the fetch began. A
+        /// fetch from nothing lists only what exists, so this is how it learns of a deletion made elsewhere.
+        ///
+        /// It runs when the private engine reports its fetch ended, once every record the fetch brought was handled,
+        /// since an engine may deliver them after `fetchChanges()` returns.
+        private func removeUnfetched() throws(DatabaseError) {
+            let refetched: [CKRecordZone.ID: Set<CKRecord.ID>]? = state.withLock { state in
+                defer { state.refetched = nil }
+                return state.refetched
+            }
+            guard let refetched, !refetched.isEmpty else { return }
+            let pending: Set<Snapshot.ID> = Set(try session.pending().map(\.id))
+            var gone: [Snapshot.ID] = []
+            for (zoneID, records) in refetched {
+                let zone: Zone = CKRecordServer.zone(for: zoneID, in: session)
+                for type in session.schemas.keys {
+                    for row in try session.fetch(type, where: .constant(true), in: zone) where row.tag != nil && !pending.contains(row.id) {
+                        guard let recordID = CKRecordServer.recordID(for: row.id), !records.contains(recordID) else { continue }
+                        gone.append(row.id)
+                    }
+                }
+            }
+            guard !gone.isEmpty else { return }
+            logger.debug("Removing \(gone.count) values the server no longer holds")
+            try session.transaction { batch in
+                for id in gone { batch.delete(id: id) }
+            }
         }
 
         /// Replaces the engines with new ones that start from nothing, as after the account changed, and ignores
@@ -136,7 +180,7 @@ extension CKRecordServer {
                     if key == "private" { try await changeAccount(change) }
                 case .fetchedDatabaseChanges(let modified, let deleted):
                     logger.debug("Fetched \(modified.count) changed and \(deleted.count) removed zones in \(key, privacy: .public)")
-                    try changeZones(modified: modified, deleted: deleted)
+                    try changeZones(modified: modified, deleted: deleted, fresh: state.withLock { $0.fresh.contains(key) })
                 case .fetchedRecordZoneChanges(let modified, let deleted):
                     try await fetched(modified: modified, deleted: deleted)
                 case .sentDatabaseChanges(let saved, let failed):
@@ -153,6 +197,8 @@ extension CKRecordServer {
                     await report { $0.error = error }
                 case .didFetchChanges:
                     logger.debug("Fetch ended in \(key, privacy: .public)")
+                    state.withLock { _ = $0.fresh.remove(key) }
+                    if key == "private" { try removeUnfetched() }
                     await report { status in
                         status.fetching.remove(key)
                         status.lastFetch = .now
@@ -332,13 +378,40 @@ extension CKRecordServer {
         /// is removed here and the engines start over. When the user reset their encrypted data while recovering
         /// their account, the server lost what it held in each zone reset, so its values are kept and sent again as
         /// new, and the engines start over.
-        private func changeZones(modified: [CKRecordZone.ID], deleted deletions: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)]) throws(DatabaseError) {
+        ///
+        /// An engine that started from nothing hears of every zone ever deleted, such as one removed long ago whose
+        /// name the app uses again. Those are history: they delete only values that synced, never one waiting to be
+        /// sent, and never start the engines over, which would hear the same history again. A zone the same fetch
+        /// lists as existing was deleted and made again, and is left as it is.
+        private func changeZones(modified: [CKRecordZone.ID], deleted: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)],
+                                 fresh: Bool) throws(DatabaseError) {
+            let deletions = deleted.filter { !modified.contains($0.zoneID) }
             let added = modified.filter(\.isOwn)
-            state.withLock { $0.zones.formUnion(added) }
+            state.withLock { state in
+                state.zones.formUnion(added)
+                guard state.refetched != nil else { return }
+                for zoneID in added where state.refetched?[zoneID] == nil { state.refetched?[zoneID] = [] }
+            }
             let deleted = deletions.map(\.zoneID)
             state.withLock { $0.zones.subtract(deleted) }
+            // Each value of the zones deleted in the server's history that synced, read before the transaction.
+            var synced: [Snapshot.ID] = []
+            if fresh, !deletions.isEmpty {
+                let pending: Set<Snapshot.ID> = Set(try session.pending().map(\.id))
+                for deletion in deletions {
+                    let zone = CKRecordServer.zone(for: deletion.zoneID, in: session)
+                    for type in session.schemas.keys {
+                        synced += try session.fetch(type, where: .constant(true), in: zone).filter { $0.tag != nil && !pending.contains($0.id) }.map(\.id)
+                    }
+                }
+            }
             var purged = false, reset = false
             try session.transaction { batch in
+                if fresh {
+                    for deletion in deletions { batch.save(token: nil, for: deletion.zoneID.shareKey) }
+                    for id in synced { batch.delete(id: id) }
+                    return
+                }
                 for deletion in deletions {
                     let zone = CKRecordServer.zone(for: deletion.zoneID, in: session)
                     // A zone gone from the server took its share with it.
@@ -361,6 +434,10 @@ extension CKRecordServer {
         /// Saves the values and removals the server sent. A zone's share is kept as a token rather than a value, so the
         /// server knows offline what the user may do in the zone. Any other record that is not a value is left out.
         private func fetched(modified: [CKRecord], deleted: [CKRecord.ID]) async throws {
+            state.withLock { state in
+                guard state.refetched != nil else { return }
+                for record in modified { state.refetched?[record.recordID.zoneID, default: []].insert(record.recordID) }
+            }
             var rows = modified.compactMap { decode($0) }
             rows += deleted.compactMap { CKRecordServer.identifier(for: $0, in: session) }.map { Snapshot(id: $0, json: nil, tag: nil) }
             let shares = modified.compactMap { $0 as? CKShare }.filter { $0.recordID.recordName == CKRecordNameZoneWideShare }
@@ -408,6 +485,11 @@ extension CKRecordServer {
             var lost: Set<Snapshot.ID> = [], readOnly: Set<Snapshot.ID> = []
             var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = [], reset: Set<CKRecordZone.ID> = []
             var problem: CKError?
+            state.withLock { state in
+                guard state.refetched != nil else { return }
+                // Saved since the fetch began, so it exists though the fetch never listed it.
+                for record in savedRecords { state.refetched?[record.recordID.zoneID, default: []].insert(record.recordID) }
+            }
             for record in savedRecords {
                 // What was sent, never what the app saved since, which stays pending. A record holds only the keys that
                 // changed, so the whole JSON comes from what was remembered, and without it the value is sent again.

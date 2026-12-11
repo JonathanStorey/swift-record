@@ -23,4 +23,10 @@ struct CKRecordServerScenarioTests {
     func plays(_ scenario: SyncScenario) async throws {
         try await SyncScenarios(MockCloud()).run(scenario)
     }
+
+    /// The live smoke run's scenarios, with every fetch from nothing, so a deletion is found by what did not come back.
+    @Test(arguments: SyncScenario.allCases.filter(\.faults.isEmpty))
+    func playsFetchingEverything(_ scenario: SyncScenario) async throws {
+        try await SyncScenarios(MockCloud(refetchesEverything: true)).run(scenario)
+    }
 }
