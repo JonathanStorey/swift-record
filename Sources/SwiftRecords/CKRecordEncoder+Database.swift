@@ -14,6 +14,11 @@ extension CKRecordEncoder {
     ///
     /// The record's `modifiedField` holds when the value was last modified here, which `CKRecordDecoder` hands back.
     ///
+    /// A database reference, a `Reference` snapshot, holds each end as a `CKRecord.Reference` field named `source` or
+    /// `target`, to the record of the value at that end, with the property holding it in `sourcePath` or `targetPath`.
+    /// Its action is `.none`, so CloudKit never deletes anything the database did not. The value records themselves
+    /// hold nothing about their references.
+    ///
     /// - Throws: `EncodingError.invalidValue` when `snapshot` is a removal, which has no record to send, and whatever
     ///   the base `encode` throws.
     public func encode<Server: SyncableServer>(_ snapshot: Database<Server>.Snapshot, in zoneID: CKRecordZone.ID, schema: JSONSchema) throws -> CKRecord
@@ -22,17 +27,41 @@ extension CKRecordEncoder {
             throw EncodingError.invalidValue(snapshot.id.type, EncodingError.Context(codingPath: [], debugDescription: "A removal has no record to send."))
         }
         let recordID = try CKRecord.ID(type: snapshot.id.type, id: snapshot.id.id, zoneID: zoneID)
-        guard let restored = snapshot.tag.map(CKRecord.init(systemFields:)),
-              restored.recordID == recordID, restored.recordType == snapshot.id.type
-        else {
-            let record = try encode(json, recordType: snapshot.id.type, recordID: recordID, schema: schema)
-            record[CKRecord.modifiedField] = snapshot.modified
-            return record
+        // A reference's ends become fields of their own, so they leave the JSON the base `encode` writes.
+        var json: Data = json, ends: [(key: String, end: JSONRepresentation.Object)] = []
+        if snapshot.id.type == CKRecord.referenceType, case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) {
+            for (key, value) in pairs where CKRecord.referenceEnds.contains(key) {
+                if case .object(let end) = value { ends.append((key, end)) }
+            }
+            let rest: JSONRepresentation = .object(pairs.filter { !CKRecord.referenceEnds.contains($0.key) })
+            json = try JSONEncoder().encode(rest)
         }
-        let record = try encode(json, into: restored, schema: schema, clearing: true, only: snapshot.patch?.keys)
+        let keys: Set<String>? = snapshot.patch?.keys
+        let record: CKRecord
+        if let restored = snapshot.tag.map(CKRecord.init(systemFields:)), restored.recordID == recordID, restored.recordType == snapshot.id.type {
+            record = try encode(json, into: restored, schema: schema, clearing: true, only: keys)
+        } else {
+            record = try encode(json, recordType: snapshot.id.type, recordID: recordID, schema: schema)
+        }
+        for (key, end) in ends where keys?.contains(key) != false {
+            // `<type>:<id as JSON>`, the name of the value's own record, since an end's id is that same JSON text.
+            guard case .string(let type)? = end.first(where: { $0.key == "type" })?.value,
+                  case .string(let id)? = end.first(where: { $0.key == "id" })?.value
+            else { continue }
+            let path: JSONRepresentation? = end.first(where: { $0.key == "path" })?.value
+            record[key] = CKRecord.Reference(recordID: CKRecord.ID(recordName: "\(type):\(id)", zoneID: zoneID), action: .none)
+            if case .string(let path)? = path { record[key + "Path"] = path } else { record[key + "Path"] = nil }
+        }
         record[CKRecord.modifiedField] = snapshot.modified
         return record
     }
+}
+
+extension CKRecord {
+    /// The record type of a database reference, `Relationship.Reference`.
+    static let referenceType: RecordType = "Reference"
+    /// The keys of a database reference's ends, each written as a `CKRecord.Reference` field.
+    static let referenceEnds: Set<String> = ["source", "target"]
 }
 
 private extension JSONDifference {
