@@ -30,8 +30,9 @@ let package = Package(
         .library(name: "SwiftRecords", targets: ["SwiftRecords"]),
     ],
     dependencies: [
-        // Until swift-database is tagged, then `from:` that tag.
-        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "main"),
+        // Until swift-database is tagged, then `from:` that tag. TEMPORARY: the branch of swift-database PR 54, which adds
+        // SwiftDatabaseTesting, back to main once it merges.
+        .package(url: "https://github.com/JonathanStorey/swift-database", branch: "claude/project-thread-5fyq9x"),
         .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.0"),
     ],
     targets: [
@@ -50,6 +51,7 @@ let package = Package(
             dependencies: [
                 "SwiftRecords",
                 .product(name: "SwiftDatabase", package: "swift-database"),
+                .product(name: "SwiftDatabaseTesting", package: "swift-database"),
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings

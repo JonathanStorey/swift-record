@@ -43,7 +43,14 @@ public final class CKRecordServer: SyncableServer {
     }
 
     /// The container whose private and shared databases the server syncs.
-    public let container: CKContainer
+    ///
+    /// - Precondition: The server was made with a container, as every server outside swift-record's own tests is.
+    public var container: CKContainer {
+        guard let container = service as? CKContainer else { preconditionFailure("A server made for tests has no container.") }
+        return container
+    }
+    /// Where the account's status and the engines come from: the container, or a test's stand-in for iCloud.
+    let service: any Service
     /// What the engines are doing, for the app to show.
     public let status = Status()
     /// The engines, once the database started the server.
@@ -51,7 +58,12 @@ public final class CKRecordServer: SyncableServer {
 
     /// A server for `container`.
     public init(container: CKContainer = .default()) {
-        self.container = container
+        self.service = container
+    }
+
+    /// A server whose account and engines come from `service`, such as a test's stand-in for iCloud.
+    init(service: any Service) {
+        self.service = service
     }
 
     /// Starts an engine for the private database and one for the shared database, from the state last saved.
@@ -59,11 +71,11 @@ public final class CKRecordServer: SyncableServer {
     /// Every pending value is handed to the engines, so a change saved before the start, or while the last state
     /// was not saved yet, is still sent.
     public func start(session: Database<CKRecordServer>.Session) async throws {
-        let engines = Engines(container: container, session: session, status: status)
+        let engines = Engines(service: service, session: session, status: status)
         // A server started again, such as after a failure, replaces the engines it had.
         self.engines.withLock { $0 = engines }
         try engines.start()
-        let account = (try? await container.accountStatus()) ?? .couldNotDetermine
+        let account = (try? await service.accountStatus()) ?? .couldNotDetermine
         await MainActor.run { [status] in status.account = account }
     }
 
@@ -82,10 +94,15 @@ public final class CKRecordServer: SyncableServer {
     /// An engine fetches only once a push, its start or the app coming to the foreground told it something changed,
     /// so this can return without asking the server. The app registers for remote notifications so pushes arrive.
     ///
+    /// Engines that replace these while they fetch, as after the account changed or the user removed or reset
+    /// the app's data, fetch too, so the sync ends with what the server now holds.
+    ///
     /// A partial failure is not thrown: the engine reports each record it holds as an event, which settles it.
     public func fetchChanges(into session: Database<CKRecordServer>.Session) async throws {
-        for engine in try started().all {
-            do { try await engine.fetchChanges() } catch let error as CKError where error.code == .partialFailure {}
+        var fetched: Set<ObjectIdentifier> = []
+        while let engine = try started().all.first(where: { !fetched.contains(ObjectIdentifier($0)) }) {
+            fetched.insert(ObjectIdentifier(engine))
+            do { try await engine.fetch() } catch let error as CKError where error.code == .partialFailure {}
         }
     }
 
@@ -95,7 +112,7 @@ public final class CKRecordServer: SyncableServer {
     /// saves its failure, as `status.failures` then shows.
     public func sendChanges(from session: Database<CKRecordServer>.Session) async throws {
         for engine in try started().all {
-            do { try await engine.sendChanges() } catch let error as CKError where error.code == .partialFailure {}
+            do { try await engine.send() } catch let error as CKError where error.code == .partialFailure {}
         }
     }
 
@@ -136,7 +153,7 @@ public final class CKRecordServer: SyncableServer {
             _ = try await (zoneID.isOwn ? container.privateCloudDatabase : container.sharedCloudDatabase).deleteRecord(withID: shareID)
         } catch let error as CKError where error.code == .unknownItem {}
         // The zone leaves the shared database, which its next fetch reports.
-        if !zoneID.isOwn { try await engines.shared?.fetchChanges() }
+        if !zoneID.isOwn { try await engines.shared?.fetch() }
     }
 
     /// What the user may do in `zone`: `.readWrite` in a zone of their own, and in a zone another user shared, what
@@ -155,7 +172,7 @@ public final class CKRecordServer: SyncableServer {
     /// zone, whose values then arrive in a `Zone` with the sharer as `owner`.
     public func accept(_ metadata: CKShare.Metadata) async throws {
         _ = try await container.accept(metadata)
-        try await started().shared?.fetchChanges()
+        try await started().shared?.fetch()
     }
 
     /// The engines, or an error when the database has not started the server.
