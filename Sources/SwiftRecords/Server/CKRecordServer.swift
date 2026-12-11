@@ -77,7 +77,10 @@ public final class CKRecordServer: SyncableServer {
         try JSONSchema(record: type)
     }
 
-    /// Fetches every change now, from the private database, then the shared one, and throws what fails.
+    /// Asks the private database's engine, then the shared one's, to fetch, and throws what fails.
+    ///
+    /// An engine fetches only once a push, its start or the app coming to the foreground told it something changed,
+    /// so this can return without asking the server. The app registers for remote notifications so pushes arrive.
     ///
     /// A partial failure is not thrown: the engine reports each record it holds as an event, which settles it.
     public func fetchChanges(into session: Database<CKRecordServer>.Session) async throws {

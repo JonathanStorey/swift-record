@@ -281,6 +281,12 @@ sorted into the protocol, the database, swift-record and the app.
 - **A push arrives.** With the Remote notifications background mode, each engine fetches on its own when CloudKit
   sends a push.\
   **Grade: A.**
+- **The app asks to sync.** `database.sync()` asks each engine to fetch, then to send. An engine fetches only once
+  a push, its start or the app coming to the foreground told it something changed, so the fetch can return at once
+  without asking the server, while the send always goes out. Apple designed `CKSyncEngine` this way, and the server
+  does not restart engines to force a fetch, which could drop the answer to a send in flight. Without pushes, such
+  as in an app that never registered for them, another device's changes arrive at the next launch or activation.\
+  **Grade: A.**
 
 ## Conflicts on send
 

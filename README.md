@@ -13,7 +13,7 @@ import SwiftRecords
 `encryptedValues`. Anything else, such as a nested object, goes in one `json` field. `CKRecordDecoder` reads a record back
 into the same JSON.
 
-A database row with a tag restores the record CloudKit has, and sets only the top-level keys its `revert` names, so
+A database row with a tag restores the record CloudKit has, and sets only the top-level keys its `patch` names, so
 CloudKit sends only what changed and uploads an unchanged asset only once.
 
 ## iCloud with CKSyncEngine
@@ -27,13 +27,24 @@ import SwiftRecords
 let server = CKRecordServer()
 let database = try Database(for: Note.self, server: server)
 try await database.start()                 // the engines sync on their own from here
-try database.transaction { $0.insert(note) }   // the user's own default zone, `SwiftDatabase`
-try database.transaction { $0.insert(note, in: CKRecordServer.ZoneID(name: "Work")) }
-let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
+try database.transaction { $0.insert(note) }   // the user's own default zone, `Default`
+try database.transaction { $0.insert(note, in: "Work") }
+let share = try await server.share(zone: "Work")   // for UICloudSharingController
 try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
 server.permission(for: zone)               // .readOnly or .readWrite, from the zone's share, so the app edits only where it may
 server.status.isSending                    // observable progress, pending count, errors and refusals
 ```
+
+The app needs the iCloud capability with CloudKit and its container, and Push Notifications with the Remote
+notifications background mode, and registers for them at launch:
+
+```swift
+UIApplication.shared.registerForRemoteNotifications()   // NSApplication.shared on macOS
+```
+
+An engine fetches only once it knows something changed: from a push, when it starts, or when the app comes to the
+foreground. So `database.sync()` sends every pending change at once, but fetches only what the engines were told of,
+as Apple designed `CKSyncEngine`. Without pushes, another device's changes arrive at the next launch.
 
 Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change sends
 only the keys that changed. Only `@Encrypted` fields are end-to-end encrypted. A type a record cannot hold, such as a
