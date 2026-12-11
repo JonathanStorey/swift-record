@@ -60,7 +60,7 @@ extension CKRecordDecoder {
     }
 }
 
-private extension CKRecordDecoder {
+extension CKRecordDecoder {
     /// The JSON for `field` under `schema`, or `nil` when it has none, such as a reference or a location.
     func json(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
         let schema = schema?.unwrapped
@@ -71,7 +71,7 @@ private extension CKRecordDecoder {
     }
 
     /// The JSON for a single `field` under `schema`, or `nil` when it has none.
-    func scalar(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
+    private func scalar(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
         switch field {
         case let asset as CKAsset:
             return asset.fileURL.map { .string($0.absoluteString) }

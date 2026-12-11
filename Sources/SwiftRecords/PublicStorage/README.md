@@ -1,0 +1,111 @@
+# PublicStorage
+
+`@PublicStorage` gives a SwiftUI view a read-only collection from the public database of the app’s default
+CloudKit container. Use a stable key, such as a post ID, to identify a collection of a given model type.
+Each iCloud account can edit or delete its own contribution.
+
+## Use in a SwiftUI view
+
+```swift
+import Foundation
+import SwiftRecords
+import SwiftUI
+
+private struct Like: Codable {
+    let emoji: String
+}
+
+struct PostLikes: View {
+    @PublicStorage("post-123") private var likes: [Like]
+
+    var body: some View {
+        List {
+            Text("\(likes.count) likes")
+
+            if let mine = $likes.value {
+                Button("Remove my \(mine.emoji) reaction", role: .destructive) {
+                    $likes.delete()
+                }
+            } else {
+                Button("Like") {
+                    $likes.save(Like(emoji: "👍"))
+                }
+            }
+
+            switch $likes.status {
+            case .synced:
+                EmptyView()
+            case .syncing:
+                Text("Syncing…")
+            case .offline:
+                Text("Waiting for a connection")
+            case .error(let error):
+                Text(error.localizedDescription)
+            }
+        }
+        .refreshable {
+            await $likes.refresh()
+        }
+    }
+}
+```
+
+For a key supplied at runtime, declare `@PublicStorage private var likes: [Like]` and initialize the backing
+property with `_likes = PublicStorage(postID)` in the view’s initializer.
+
+`likes` contains the visible contributions. Other people’s contributions appear oldest first by CloudKit’s
+creation date. Your contribution appears last, including during a pending save. Editing yours keeps it in
+that slot. Deleting yours removes it immediately and preserves the order of the other contributions.
+
+`$likes.value` is your current contribution, if any. Use `$likes.binding` when a control needs a
+`Binding<Like?>`. Setting the binding to a value queues a save, and setting it to `nil` queues a delete.
+
+## Refresh and write status
+
+PublicStorage refreshes on the first view update, when the collection key changes, when the scene returns to
+`.active`, and when the iCloud account changes. Call `await $likes.refresh()` to reload manually and give pending
+writes another opportunity to sync. Use `$likes.isRefreshing` and `$likes.refreshError` to track reads.
+
+With a known iCloud account, saves and deletes update the visible collection immediately. The latest edit
+becomes eligible to send after 500 ms without another edit. Transient failures retry automatically. Observe
+`$likes.status` for the state of the write.
+
+| Status | Meaning |
+| --- | --- |
+| `.synced` | No local edits are pending, including after CloudKit confirms a save or delete. |
+| `.syncing` | An edit is waiting for the debounce, in flight, or scheduled for another attempt. |
+| `.offline` | A pending edit is waiting for a connection. The local list already reflects it. |
+| `.error(let error)` | A write needs attention. An edit that was queued remains available for retry. |
+
+## Sign-in and offline behavior
+
+- Public reads work without a signed-in iCloud account when the CloudKit schema grants public read access.
+  A save or delete attempted before PublicStorage knows the account produces `.error` with CloudKit’s
+  `notAuthenticated` error. The visible list stays as it was.
+- After PublicStorage knows the account, an offline save or delete is applied locally and persisted to an
+  account-scoped file. Pending changes survive closing the window or relaunching the app. PublicStorage verifies
+  the active iCloud account before uploading them. An account switch keeps the previous account’s drafts queued
+  under that original account.
+- A small `SceneStorage` snapshot restores confirmed records for a returning scene. Windows showing the same
+  collection share the live collection and write queue while the app is running. A fresh window opened offline
+  can show previously confirmed records when a scene snapshot or live collection is available.
+
+## CloudKit setup
+
+1. Enable the app’s iCloud capability with CloudKit and configure its default container.
+2. Define a record type with the model’s Swift name, such as `Like`, and the fields used by its coding keys.
+   For each type, add the queryable String field `publicStorageCollection` and make the server creation date
+   sortable. Deploy the schema to production for released apps.
+3. Grant public reads to `_world`, record creation to `_icloud`, and writes to `_creator`.
+
+`CKEncoder` and `CKDecoder` map plain `Codable` values to and from CloudKit using each coding key as a field
+name. Supported values use native CloudKit field types. Values that need JSON, such as nested structs, use
+JSON bytes in their own field. Keep deployed field types stable. The encoder rejects incompatible type and
+field names and unsupported SwiftDatabase wrappers. Use `encode(_:recordName:in:)` to validate a raw record
+name before constructing a `CKRecord.ID`.
+
+PublicStorage asserts on a contribution encoding failure in debug builds and reports `.error` in release
+builds. If an individual server record cannot be decoded, the rest of the collection still loads.
+
+To inspect sync, filter Xcode or Console logs by subsystem `SwiftRecords` and category `PublicStorage`. Enable
+debug-level messages to see successful operations and retry delays.
