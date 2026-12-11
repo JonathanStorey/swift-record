@@ -1,0 +1,10 @@
+#!/bin/sh
+# Builds the live test app, signed for the iCloud container, and runs every scenario against CloudKit's development
+# environment. Exits 0 when all pass, 1 on a failure, 2 when iCloud cannot be reached.
+set -e
+cd "$(dirname "$0")"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+xcodebuild -project SwiftRecordsLive.xcodeproj -scheme SwiftRecordsLive -configuration Debug \
+    -derivedDataPath .build/DerivedData -allowProvisioningUpdates -skipMacroValidation -skipPackagePluginValidation \
+    build -quiet
+exec .build/DerivedData/Build/Products/Debug/SwiftRecordsLive.app/Contents/MacOS/SwiftRecordsLive
