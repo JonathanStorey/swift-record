@@ -1,15 +1,20 @@
 # Live CloudKit tests
 
-A Mac app that syncs two simulated devices through real iCloud, using `CKRecordServer`. Each device is its own
-database file with its own server, as two installs of an app would be. Every run uses a zone of its own, named
-`Live-<run>`, and removes it at the end.
+A Mac app that plays swift-database's shared `SyncScenario`s through real iCloud, using `CKRecordServer`: a smoke run
+before a release. Each scenario's two devices are in-memory databases with servers of their own. It removes every zone
+of the container's private database before and after the run.
+
+One process is one device to iCloud, and an engine never fetches its own device's changes, so each server starts its
+engines from nothing at every fetch (`CKRecordServer(container:refetchesEverything:)`, SPI for tests only). That reads
+every record that exists, but never a deletion, so the four scenarios that check one are not run here, nor those that
+need a fault such as signing out. The in-memory tests run all of them.
 
 ```sh
 LiveTests/run.sh
 ```
 
 It builds the app signed for team `8LB98M2F9C` and the container `iCloud.com.jonathanstorey.example.SwiftRecordsLive`,
-then runs every scenario against CloudKit's development environment. It exits 0 when all pass, 1 on a failure, and
+then runs the scenarios against CloudKit's development environment. It exits 0 when all pass, 1 on a failure, and
 2 when iCloud cannot be reached. The Mac must be signed in to iCloud, and Xcode to the developer account.
 
 Change `project.yml`, then regenerate `SwiftRecordsLive.xcodeproj` with XcodeGen and commit both.

@@ -8,11 +8,12 @@
 
 /* Begin PBXBuildFile section */
 		749A55CB617B57C3D246ECB4 /* SwiftRecords in Frameworks */ = {isa = PBXBuildFile; productRef = B2EB42A1ED72C263512FCFC9 /* SwiftRecords */; };
+		9388B34C17CDF86275331BF1 /* SwiftDatabaseTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 53A2F7E4DB7EA32DB7C56654 /* SwiftDatabaseTesting */; };
 		E31C53C0535B91EE5103749F /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA3E9DD0047083FC86752934 /* main.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		9750CF625294010088A8BB92 /* / */ = {isa = PBXFileReference; lastKnownFileType = folder; name = /; path = ../..; sourceTree = SOURCE_ROOT; };
+		490D8672C964945D286D4D71 /* swift-record */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "swift-record"; path = ..; sourceTree = SOURCE_ROOT; };
 		CA3E9DD0047083FC86752934 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		CC0E64BF2C65262007519132 /* SwiftRecordsLive.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SwiftRecordsLive.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -23,6 +24,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				749A55CB617B57C3D246ECB4 /* SwiftRecords in Frameworks */,
+				9388B34C17CDF86275331BF1 /* SwiftDatabaseTesting in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -57,7 +59,7 @@
 		A414BCAE2A2B99E868EBE0C1 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				9750CF625294010088A8BB92 /* / */,
+				490D8672C964945D286D4D71 /* swift-record */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -79,6 +81,7 @@
 			name = SwiftRecordsLive;
 			packageProductDependencies = (
 				B2EB42A1ED72C263512FCFC9 /* SwiftRecords */,
+				53A2F7E4DB7EA32DB7C56654 /* SwiftDatabaseTesting */,
 			);
 			productName = SwiftRecordsLive;
 			productReference = CC0E64BF2C65262007519132 /* SwiftRecordsLive.app */;
@@ -109,6 +112,7 @@
 			mainGroup = 9BA0BDAD0AF4D3B5A7FDA6B8;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				91187079654EE922D26457E3 /* XCRemoteSwiftPackageReference "swift-database" */,
 				73071602A8EF622B57DF5C62 /* XCLocalSwiftPackageReference ".." */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -324,7 +328,23 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		91187079654EE922D26457E3 /* XCRemoteSwiftPackageReference "swift-database" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/JonathanStorey/swift-database";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		53A2F7E4DB7EA32DB7C56654 /* SwiftDatabaseTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 91187079654EE922D26457E3 /* XCRemoteSwiftPackageReference "swift-database" */;
+			productName = SwiftDatabaseTesting;
+		};
 		B2EB42A1ED72C263512FCFC9 /* SwiftRecords */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SwiftRecords;

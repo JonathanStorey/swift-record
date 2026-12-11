@@ -95,6 +95,13 @@ extension CKRecordServer {
             state.withLock { $0.engines = engines }
         }
 
+        /// Replaces the engines with new ones that start from nothing, and hands them every pending value, so their next
+        /// fetch reads everything the server holds.
+        func startOver() throws(DatabaseError) {
+            try restart()
+            try enroll()
+        }
+
         /// Replaces the engines with new ones that start from nothing, as after the account changed, and ignores
         /// every later event from the old ones.
         private func restart() throws(DatabaseError) {
