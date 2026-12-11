@@ -1,17 +1,44 @@
 public import CloudKit
+public import Foundation
 public import SwiftDatabase
 public import Versioning
 
 extension CKRecordDecoder {
-    /// The row `record` brings in `zone`, with its system fields as the tag.
+    /// The snapshot `record` brings as `id`, with its system fields as the tag, and when it was modified: on the device
+    /// that saved it, as its `modifiedField` holds, or else when CloudKit saved it. A database reference's ends come
+    /// back from their record-name fields.
     ///
-    /// - Throws: `DecodingError.dataCorrupted` when the record is not named `<type>:<id as JSON>`, such as a zone's
-    ///   share, and whatever the base `decode` throws.
-    public func decode<Server: SyncableServer>(_ type: Database<Server>.Row.Type, from record: CKRecord, in zone: Server.Zone, schema: JSONSchema) throws -> Database<Server>.Row {
-        guard let id = record.recordID.identifier(for: record.recordType) else {
-            throw DecodingError.dataCorrupted(DecodingError.Context(codingPath: [], debugDescription: "The record \(record.recordID.recordName) is not named <type>:<id as JSON>."))
+    /// - Throws: whatever the base `decode` throws.
+    public func decode<Server: SyncableServer>(_ record: CKRecord, as id: Database<Server>.Snapshot.ID, schema: JSONSchema) throws -> Database<Server>.Snapshot
+    where Server.Tag == CKRecord.SystemFields {
+        let modified: Date? = record[CKRecord.modifiedField] as? Date ?? record.modificationDate
+        // Set by the server, not the value, so it never reaches the value's JSON.
+        let copy = record.copy() as! CKRecord
+        copy[CKRecord.modifiedField] = nil
+        var json: Data = try decode(copy, schema: schema)
+        if record.recordType == CKRecord.referenceType, case .object(var pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) {
+            // Each end comes back from its field, the record name of its value, as the JSON object the encoder took it
+            // from. A record saved before ends had fields keeps them in its `json` field instead.
+            for key in CKRecord.referenceEnds {
+                pairs.removeAll { $0.key == key + "Path" }
+                guard let name = record[key] as? String else { continue }
+                guard let separator = name.firstIndex(of: ":") else { continue }
+                var end: JSONRepresentation.Object = [(key: "id", value: .string(String(name[name.index(after: separator)...]))),
+                                                      (key: "type", value: .string(String(name[..<separator])))]
+                if let path = record[key + "Path"] as? String { end.append((key: "path", value: .string(path))) }
+                pairs.removeAll { $0.key == key }
+                pairs.append((key: key, value: .object(end)))
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            json = try encoder.encode(JSONRepresentation.object(pairs))
         }
-        let json = try decode(record, schema: schema)
-        return Database<Server>.Row(id: Database<Server>.Row.ID(type: record.recordType, id: id, zone: zone), json: json, tag: record.systemFields.data)
+        return Database<Server>.Snapshot(id: id, json: json, tag: record.systemFields, modified: modified)
     }
+}
+
+extension CKRecord {
+    /// The field holding when the value was last modified on the device that saved it, so the later edit wins where two
+    /// devices changed one property. Its `SD_` prefix keeps it apart from a property's field.
+    public static let modifiedField: CKRecord.FieldKey = "SD_modified"
 }

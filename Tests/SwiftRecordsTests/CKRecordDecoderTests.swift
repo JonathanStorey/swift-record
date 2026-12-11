@@ -60,15 +60,13 @@ struct CKRecordDecoderTests {
         #expect(throws: DecodingError.self) { try CKRecordDecoder().decode(Item.self, from: record) }
     }
 
-    @Test func aRowComesBackWithItsIDAndTag() throws {
-        typealias Row = Database<Local>.Row
+    @Test func aSnapshotComesBackWithItsIDAndTag() throws {
+        typealias Snapshot = Database<RecordCloud>.Snapshot
         let record = try CKRecordEncoder().encode(item, in: zone)
-        let row = try CKRecordDecoder().decode(Row.self, from: record, in: "Work", schema: try JSONSchema(for: Item.self))
-        #expect(row.id == Row.ID(type: "Item", id: "a/1", zone: "Work"))
-        #expect(row.tag == record.systemFields.data)
-        #expect(try row.json.map { try JSONDecoder().decode(Item.self, from: $0) } == item)
-
-        let unnamed = CKRecord(recordType: "Item", recordID: CKRecord.ID(recordName: "share", zoneID: zone))
-        #expect(throws: DecodingError.self) { try CKRecordDecoder().decode(Row.self, from: unnamed, in: "Work", schema: .object([])) }
+        let id = Snapshot.ID(type: "Item", id: "a/1", zone: "Work")
+        let snapshot: Snapshot = try CKRecordDecoder().decode(record, as: id, schema: try JSONSchema(for: Item.self))
+        #expect(snapshot.id == id)
+        #expect(snapshot.tag == record.systemFields)
+        #expect(try snapshot.json.map { try JSONDecoder().decode(Item.self, from: $0) } == item)
     }
 }

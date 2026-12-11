@@ -41,6 +41,8 @@ let package = Package(
                 .product(name: "SwiftDatabase", package: "swift-database"),
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
+            // A guide to the server's sync scenarios, not a source file.
+            exclude: ["Server/README.md"],
             swiftSettings: swiftSettings
         ),
         .testTarget(
@@ -48,6 +50,7 @@ let package = Package(
             dependencies: [
                 "SwiftRecords",
                 .product(name: "SwiftDatabase", package: "swift-database"),
+                .product(name: "SwiftDatabaseTesting", package: "swift-database"),
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings

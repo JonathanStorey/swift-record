@@ -10,9 +10,9 @@ import Synchronization
 /// Like CloudKit, it saves only the keys a record changed onto the record it holds, and a value is confirmed as it was
 /// sent, as `CKRecordServer` confirms it. Each device's database has its own `RecordCloud`, and they share a `Store`.
 final class RecordCloud: SyncableServer {
-    typealias Zone = String?
     typealias Token = Int
-    typealias Row = Database<RecordCloud>.Row
+    typealias Tag = CKRecord.SystemFields
+    typealias Snapshot = Database<RecordCloud>.Snapshot
 
     /// What the cloud holds, shared by every device.
     final class Store: Sendable {
@@ -36,37 +36,41 @@ final class RecordCloud: SyncableServer {
 
     func fetchChanges(into session: Database<RecordCloud>.Session) async throws {
         let schemas = session.schemas
-        let rows = try store.records.withLock { records in
-            try records.values.map { try CKRecordDecoder().decode(Row.self, from: $0, in: nil, schema: schemas.schema(for: $0.recordType)) }
+        let snapshots = try store.records.withLock { records in
+            try records.values.compactMap { record -> Snapshot? in
+                guard let id = CKRecordServer.identifier(for: record.recordID, in: session) else { return nil }
+                return try CKRecordDecoder().decode(record, as: id, schema: schemas.schema(for: record.recordType))
+            }
         }
         try session.transaction { batch in
-            for row in rows { batch.merge(row: row) }
+            for snapshot in snapshots { batch.merge(snapshot: snapshot) }
         }
     }
 
     func sendChanges(from session: Database<RecordCloud>.Session) async throws {
-        var accepted: [Row] = []
-        for row in try session.pending() where row.json != nil {
-            let sent = try CKRecordEncoder().encode(row, schema: session.schemas.schema(for: row.id.type))
+        var accepted: [Snapshot] = []
+        for snapshot in try session.pending() where snapshot.json != nil {
+            let sent = try CKRecordEncoder().encode(snapshot, in: CKRecordServer.zoneID(for: snapshot.id.zone), schema: session.schemas.schema(for: snapshot.id.type))
             let name = sent.recordID.recordName
-            store.sentKeys.withLock { $0[name] = Set(sent.changedKeys()) }
+            // When it was modified changes with every send, so only the value's own keys are kept.
+            store.sentKeys.withLock { $0[name] = Set(sent.changedKeys()).subtracting([CKRecord.modifiedField]) }
             let tag = store.records.withLock { records in
                 guard let saved = records[name] else {
                     records[name] = sent
-                    return sent.systemFields.data
+                    return sent.systemFields
                 }
                 for key in sent.changedKeys() { saved[key] = sent[key] }
-                return saved.systemFields.data
+                return saved.systemFields
             }
-            accepted.append(Row(id: row.id, json: row.json, tag: tag))
+            accepted.append(Snapshot(id: snapshot.id, json: snapshot.json, tag: tag, modified: snapshot.modified))
         }
         try session.transaction { batch in
-            for row in accepted { batch.rebase(row: row) }
+            for snapshot in accepted { batch.rebase(snapshot: snapshot) }
         }
     }
 
-    /// The row this device's database stores for `id`, with its `revert`.
-    func stored(_ id: Row.ID) throws -> Row? {
+    /// The snapshot this device's database stores for `id`, with its `patch`.
+    func stored(_ id: Snapshot.ID) throws -> Snapshot? {
         try session.withLock { $0 }?.fetch(id: id)
     }
 

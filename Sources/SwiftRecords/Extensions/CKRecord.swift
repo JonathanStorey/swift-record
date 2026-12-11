@@ -19,3 +19,27 @@ extension CKRecord.ID {
         return try? JSONDecoder().decode(JSONRepresentation.self, from: Data(recordName.dropFirst(type.count + 1).utf8))
     }
 }
+
+extension CKRecord {
+    /// Whether `name` follows CloudKit's rule for field names: an ASCII letter, then ASCII letters, digits and
+    /// underscores, at most 255 in all. Record types keep to it too, since Apple documents no rule for them.
+    static func accepts(name: String) -> Bool {
+        guard let first = name.first, first.isASCII, first.isLetter, name.utf8.count <= 255 else { return false }
+        return name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+    }
+}
+
+extension CKRecord.ID {
+    /// Whether CloudKit accepts `name` as a record name: ASCII, from 1 to 255 characters, and not starting with an
+    /// underscore.
+    static func accepts(name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && name.allSatisfy(\.isASCII) && !name.hasPrefix("_")
+    }
+}
+
+extension CKRecordZone.ID {
+    /// Whether CloudKit accepts `name` as a zone name: ASCII, from 1 to 255 characters.
+    static func accepts(name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && name.allSatisfy(\.isASCII)
+    }
+}

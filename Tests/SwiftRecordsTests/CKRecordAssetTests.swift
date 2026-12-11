@@ -35,7 +35,7 @@ struct CKRecordAssetTests {
         var images: [Asset<Data>]
     }
 
-    typealias Row = Database<Local>.Row
+    typealias Snapshot = Database<RecordCloud>.Snapshot
 
     let bytes = Data("hello".utf8)
     let zone = CKRecordZone.ID(zoneName: "Work", ownerName: CKCurrentUserDefaultName)
@@ -66,15 +66,15 @@ struct CKRecordAssetTests {
         #expect(decoded.thumbnail == nil)
     }
 
-    @Test func aRowRoundTrips() throws {
+    @Test func aSnapshotRoundTrips() throws {
         let photo = photo
         let schema = try JSONSchema(for: Photo.self)
-        let row = Row(id: Row.ID(type: "Photo", id: "1", zone: nil), json: try JSONEncoder().encode(photo), tag: nil)
-        let record = try CKRecordEncoder().encode(row, in: zone, schema: schema)
+        let snapshot = Snapshot(id: Snapshot.ID(type: "Photo", id: "1", zone: .default), json: try JSONEncoder().encode(photo), tag: nil)
+        let record = try CKRecordEncoder().encode(snapshot, in: zone, schema: schema)
         #expect((record["image"] as? CKAsset)?.fileURL == photo.$image)
 
-        let decoded = try CKRecordDecoder().decode(Row.self, from: record, in: nil, schema: schema)
-        #expect(decoded.id == row.id)
+        let decoded: Snapshot = try CKRecordDecoder().decode(record, as: snapshot.id, schema: schema)
+        #expect(decoded.id == snapshot.id)
         let json = try #require(decoded.json)
         #expect(try JSONDecoder().decode(Photo.self, from: json) == photo)
         #expect(try JSONDecoder().decode(Photo.self, from: json).image == bytes)
