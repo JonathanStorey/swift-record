@@ -33,13 +33,13 @@ struct PublicStorageCloud<Element: Codable> {
     private var database: CKDatabase { cloudContainer.publicCloudDatabase }
     private var collection: String { Self.digest([identity]) }
 
-    /// The schema of `Element`, which names the record type.
+    /// The schema of `Element`, whose title names the record type.
     ///
     /// - Throws: `EncodingError.invalidValue` when `Element` is not a named type, is named `Users`, which CloudKit keeps
     ///   for itself, or holds what the public database cannot, such as an `@Encrypted` property.
     func schema() throws -> JSONSchema {
         let schema: JSONSchema = try JSONSchema(for: Element.self)
-        let recordType: CKRecord.RecordType = try schema.recordType(of: Element.self)
+        let recordType: CKRecord.RecordType = schema.title ?? ""
         guard CKRecord.accepts(name: recordType), recordType != "Users" else {
             throw EncodingError.invalidValue(recordType, .init(codingPath: [], debugDescription: "\(recordType) cannot be used as a CloudKit record type."))
         }
@@ -56,7 +56,7 @@ struct PublicStorageCloud<Element: Codable> {
     /// saved moments ago. A record that fails to arrive or to decode is left out, and the rest still load.
     func load(account: String?) async throws -> [Entry] {
         let schema: JSONSchema = try schema()
-        let query = CKQuery(recordType: try schema.recordType(of: Element.self),
+        let query = CKQuery(recordType: schema.title ?? "",
                             predicate: NSPredicate(format: "%K == %@", CKRecord.collectionField, collection))
         query.sortDescriptors = [NSSortDescriptor(key: CKRecord.SystemFieldKey.creationDate, ascending: true)]
         var page = try await database.records(matching: query)
@@ -118,7 +118,7 @@ struct PublicStorageCloud<Element: Codable> {
     /// clears what `value` no longer has.
     func record(for value: Element, id: CKRecord.ID, schema: JSONSchema) throws -> CKRecord {
         do {
-            let record = CKRecord(recordType: try schema.recordType(of: value), recordID: id)
+            let record = CKRecord(recordType: schema.title ?? "", recordID: id)
             _ = try CKRecordEncoder().encode(JSONEncoder().encode(value), into: record, schema: schema, clearing: true)
             record[CKRecord.collectionField] = collection as NSString
             return record
