@@ -37,9 +37,10 @@ extension CKRecordServer {
             var observer: Database<CKRecordServer>.Observer?
             /// The user's own zones known to exist on the server.
             var zones: Set<CKRecordZone.ID> = []
-            /// The JSON of each record as sent, oldest first, until the server answers for it, since a record holds only
-            /// the keys that changed.
-            var sending: [CKRecord.ID: [Data]] = [:]
+            /// The JSON of each record as sent, until the server answers for it, since a record holds only the keys that
+            /// changed. A record is never sent again while it is here, since the second send would carry the tag the
+            /// first replaces, which CloudKit refuses as changed on the server.
+            var sending: [CKRecord.ID: Data] = [:]
         }
 
         init(container: CKContainer, session: Session, status: Status) {
@@ -201,7 +202,10 @@ extension CKRecordServer {
             }
             let stale = changes.filter { !$0.isWanted(by: rows) }
             if !stale.isEmpty { engine.state.remove(pendingRecordZoneChanges: stale) }
-            let wanted = changes.filter { $0.isWanted(by: rows) }
+            // A record in flight waits for its answer and the tag it brings. The engine drops the change once that
+            // send is saved, and a later edit still pending is handed to it again when the send ends.
+            let inFlight: Set<CKRecord.ID> = state.withLock { Set($0.sending.keys) }
+            let wanted = changes.filter { $0.isWanted(by: rows) && !($0.changedRecordID.map(inFlight.contains) ?? false) }
             guard !wanted.isEmpty else { return nil }
             let encoder = CKRecordEncoder(), schemas = session.schemas
             let batch = await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: wanted) { recordID in
@@ -367,6 +371,7 @@ extension CKRecordServer {
                 for zoneID in unshared { batch.save(token: nil, for: zoneID.shareKey) }
             }
             let count = rows.count
+            logger.debug("Fetched \(changes.modifications.count) saves and \(changes.deletions.count) removals")
             await report { $0.fetched += count }
         }
 
@@ -407,6 +412,7 @@ extension CKRecordServer {
                 // What was sent, never what the app saved since, which stays pending. A record holds only the keys that
                 // changed, so the whole JSON comes from what was remembered, and without it the value is sent again.
                 let sent = unsend(record.recordID)
+                logger.debug("Saved \(record.recordID.recordName, privacy: .public), tag \(record.recordChangeTag ?? "none", privacy: .public)")
                 guard let id = CKRecordServer.identifier(for: record.recordID, in: session) else { continue }
                 if let sent { confirmed.append(Snapshot(id: id, json: sent, tag: record.systemFields, modified: record[CKRecord.modifiedField] as? Date ?? record.modificationDate)) } else { retry.insert(id) }
             }
@@ -436,6 +442,7 @@ extension CKRecordServer {
             for failure in changes.failedRecordSaves {
                 let record = failure.record, error = failure.error
                 _ = unsend(record.recordID)
+                logger.debug("Save of \(record.recordID.recordName, privacy: .public) failed with \(error.code.rawValue), tag \(record.recordChangeTag ?? "new", privacy: .public)")
                 guard let id = CKRecordServer.identifier(for: record.recordID, in: session) else { continue }
                 let zoneID = record.recordID.zoneID
                 switch error.code {
@@ -538,19 +545,14 @@ extension CKRecordServer {
 
         /// Remembers the JSON of `row`, which `record` sends, until the server answers for it.
         private func sending(_ row: Snapshot, as record: CKRecord) -> CKRecord {
-            state.withLock { $0.sending[record.recordID, default: []].append(row.json ?? Data()) }
+            state.withLock { $0.sending[record.recordID] = row.json ?? Data() }
+            logger.debug("Sending \(record.recordID.recordName, privacy: .public) in \(record.recordID.zoneID.zoneName, privacy: .public), tag \(record.recordChangeTag ?? "new", privacy: .public)")
             return record
         }
 
-        /// The JSON of the oldest record sent as `recordID`, which is forgotten, since the server answers for a
-        /// record's sends in the order they were made.
+        /// The JSON of the record sent as `recordID`, which is forgotten.
         private func unsend(_ recordID: CKRecord.ID) -> Data? {
-            state.withLock { state in
-                guard var sent = state.sending[recordID], !sent.isEmpty else { return nil }
-                let json = sent.removeFirst()
-                state.sending[recordID] = sent.isEmpty ? nil : sent
-                return json
-            }
+            state.withLock { $0.sending.removeValue(forKey: recordID) }
         }
 
         /// Applies `change` to the status, on the main actor.

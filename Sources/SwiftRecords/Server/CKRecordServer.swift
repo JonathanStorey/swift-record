@@ -78,13 +78,22 @@ public final class CKRecordServer: SyncableServer {
     }
 
     /// Fetches every change now, from the private database, then the shared one, and throws what fails.
+    ///
+    /// A partial failure is not thrown: the engine reports each record it holds as an event, which settles it.
     public func fetchChanges(into session: Database<CKRecordServer>.Session) async throws {
-        for engine in try started().all { try await engine.fetchChanges() }
+        for engine in try started().all {
+            do { try await engine.fetchChanges() } catch let error as CKError where error.code == .partialFailure {}
+        }
     }
 
     /// Sends every pending change now, to the private database, then the shared one, and throws what fails.
+    ///
+    /// A partial failure is not thrown: the engine reports each refused record as an event, which merges, retries or
+    /// saves its failure, as `status.failures` then shows.
     public func sendChanges(from session: Database<CKRecordServer>.Session) async throws {
-        for engine in try started().all { try await engine.sendChanges() }
+        for engine in try started().all {
+            do { try await engine.sendChanges() } catch let error as CKError where error.code == .partialFailure {}
+        }
     }
 
     /// Removes `zone` and every value in it, on every device, when it is the user's own. When another user shared it,

@@ -64,21 +64,29 @@ guard account == .available else {
 }
 
 let run: String = String(UUID().uuidString.prefix(8))
-let zone = Zone("Live-\(run)")
+/// Each scenario's own zone, so a failure never spills into the next.
+var zone = Zone("Live-\(run)")
+var zones: [Zone] = []
 let folder: URL = URL.temporaryDirectory.appending(path: "SwiftRecordsLive-\(run)")
 let a = try Device("A", container: container, in: folder)
 let b = try Device("B", container: container, in: folder)
-print("Run \(run), zone \(zone.name), container \(container.containerIdentifier ?? "")")
+print("Run \(run), container \(container.containerIdentifier ?? "")")
 
 var failures = 0
 func scenario(_ name: String, _ body: () async throws -> Void) async {
+    zone = Zone("Live-\(run)-\(zones.count + 1)")
+    zones.append(zone)
     let start: ContinuousClock.Instant = .now
     do {
         try await body()
         print("PASS  \(name)  (\(ContinuousClock.now - start))")
     } catch {
         failures += 1
-        print("FAIL  \(name): \(error)")
+        print("FAIL  \(name) in \(zone.name): \(error)")
+        for device in [a, b] {
+            let status = device.server.status
+            print("      \(device.name): pending \(status.pending), error \(status.error.map { "\($0)" } ?? "none"), failures \(status.failures.map { "\($0.key.type) \($0.key.id): \($0.value.code.rawValue)" })")
+        }
     }
 }
 
@@ -93,12 +101,18 @@ await scenario("A new value reaches the other device") {
 }
 
 await scenario("An edit comes back") {
+    try a.database.transaction { $0.insert(Note(id: "1", title: "Hello"), in: zone) }
+    try await a.database.sync()
+    try await sync(b, until: { try b.database.fetch(Note.self, id: "1", in: zone) != nil }, "note 1")
     try b.database.transaction { $0.update(Note.self, id: "1", in: zone) { $0.title = "Edited on B" } }
     try await b.database.sync()
     try await sync(a, until: { try a.database.fetch(Note.self, id: "1", in: zone)?.title == "Edited on B" }, "B's edit")
 }
 
 await scenario("Edits to different properties on both devices both survive") {
+    try a.database.transaction { $0.insert(Note(id: "1", title: "Hello"), in: zone) }
+    try await a.database.sync()
+    try await sync(b, until: { try b.database.fetch(Note.self, id: "1", in: zone) != nil }, "note 1")
     try a.database.transaction { $0.update(Note.self, id: "1", in: zone) { $0.title = "Title from A" } }
     try b.database.transaction { $0.update(Note.self, id: "1", in: zone) { $0.body = "Body from B" } }
     try await a.database.sync()
@@ -109,6 +123,9 @@ await scenario("Edits to different properties on both devices both survive") {
 }
 
 await scenario("The later edit to one property wins, whichever device sends first") {
+    try a.database.transaction { $0.insert(Note(id: "1", title: "Hello"), in: zone) }
+    try await a.database.sync()
+    try await sync(b, until: { try b.database.fetch(Note.self, id: "1", in: zone) != nil }, "note 1")
     try a.database.transaction { $0.update(Note.self, id: "1", in: zone) { $0.title = "Earlier, from A" } }
     try await Task.sleep(for: .milliseconds(50))
     try b.database.transaction { $0.update(Note.self, id: "1", in: zone) { $0.title = "Later, from B" } }
@@ -130,6 +147,9 @@ await scenario("An asset's bytes reach the other device") {
 }
 
 await scenario("A deletion reaches the other device") {
+    try a.database.transaction { $0.insert(Note(id: "1", title: "Hello"), in: zone) }
+    try await a.database.sync()
+    try await sync(b, until: { try b.database.fetch(Note.self, id: "1", in: zone) != nil }, "note 1")
     try a.database.transaction { $0.delete(Note.self, id: "1", in: zone) }
     try await a.database.sync()
     try await sync(b, until: { try b.database.fetch(Note.self, id: "1", in: zone) == nil }, "the deletion")
@@ -143,11 +163,17 @@ await scenario("Many values sync in one go") {
 }
 
 await scenario("Removing the zone removes it everywhere") {
+    try a.database.transaction { $0.insert(Note(id: "1", title: "Hello"), in: zone) }
+    try await a.database.sync()
+    try await sync(b, until: { try b.database.fetch(Note.self, id: "1", in: zone) != nil }, "note 1")
     try await a.server.remove(zone: zone)
     try await a.database.sync()
     try await sync(b, until: { try b.database.count(Note.self, in: zone) == 0 && b.database.count(Photo.self, in: zone) == 0 }, "the zone's removal")
 }
 
+// Every zone this run made, so the container keeps none.
+for zone in zones.dropLast() { try? await a.server.remove(zone: zone) }
+try? await a.database.sync()
 try? FileManager.default.removeItem(at: folder)
 print(failures == 0 ? "All scenarios passed." : "\(failures) scenario(s) failed.")
 exit(failures == 0 ? 0 : 1)
