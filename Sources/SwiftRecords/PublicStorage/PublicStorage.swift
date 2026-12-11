@@ -1,6 +1,7 @@
-import CloudKit
+public import CloudKit
 public import SwiftUI
 import Foundation
+import Versioning
 
 /// The state of the current account's contribution.
 public enum PublicStorageStatus: Sendable {
@@ -29,7 +30,7 @@ public struct PublicStorage<Element: Codable>: DynamicProperty {
 
     /// Uses the app's default CloudKit container. Other contributions appear oldest first, with yours last.
     public init(_ key: String) {
-        let cloud = PublicStorageCloud<Element>(identity: key, container: .default())
+        let cloud = PublicStorageCloud<Element>(identity: key)
         self.cloud = cloud
         self._data = SceneStorage(wrappedValue: Data(), "SwiftRecords.PublicStorage." + cloud.storageKey)
     }
@@ -66,10 +67,12 @@ public struct PublicStorage<Element: Codable>: DynamicProperty {
         let reload = viewState.key != key || (scenePhase == .active && viewState.phase != .active)
         viewState.key = key
         viewState.phase = scenePhase
+        // Only a new key or a return to `.active` has anything to restore or reload.
+        guard reload else { return }
         Task { @MainActor in
             guard viewState.key == key else { return }
             projection.sync.restore(projection.storage.wrappedValue)
-            if reload { await projection.sync.refresh() }
+            await projection.sync.refresh()
             guard viewState.key == key else { return }
             projection.saveSnapshot()
         }
@@ -150,5 +153,46 @@ private final class PublicStorageRegistry {
         let current = PublicStorageSync(cloud: cloud)
         sessions[key] = Reference(current)
         return current
+    }
+}
+
+extension PublicStorage where Element: Equatable {
+    /// Plays a contribution's life against the public database of `container`, in the collection `key`: saves `first`,
+    /// reads it back directly and through the collection's query, saves `second` over it, reads it back, then deletes
+    /// it. Returns what went wrong, and a note on each step, such as the creator CloudKit reports for the account's own
+    /// record.
+    @_spi(Testing)
+    public static func check(_ first: Element, then second: Element, key: String, in container: CKContainer) async -> (problems: [String], notes: [String]) {
+        let cloud = PublicStorageCloud<Element>(identity: key, container: container)
+        var problems: [String] = [], notes: [String] = []
+        do {
+            let schema: JSONSchema = try cloud.schema()
+            let account: String = try await container.userRecordID().recordName
+            let id = CKRecord.ID(recordName: cloud.name(for: account))
+            let saved: Element? = try await cloud.send(first, account: account)?.value
+            if saved != first { problems.append("The save answered \(String(describing: saved)), not \(first).") }
+            let record: CKRecord = try await container.publicCloudDatabase.record(for: id)
+            notes.append("CloudKit names the account's own record's creator \(record.creatorUserRecordID?.recordName ?? "nil"); the account is \(account).")
+            let own: Element? = try await cloud.own(account: account, schema: schema)?.value
+            if own != first { problems.append("Reading the contribution by name found \(String(describing: own)), not \(first).") }
+            do {
+                let listed: [Element] = try await cloud.load(account: nil).map(\.value)
+                notes.append("The collection's query listed \(listed.count) contribution(s).")
+            } catch {
+                notes.append("The collection's query failed, so its indexes may be missing: \(error)")
+            }
+            let edited: Element? = try await cloud.send(second, account: account)?.value
+            let reread: Element? = try await cloud.own(account: account, schema: schema)?.value
+            if edited != second || reread != second {
+                problems.append("After the edit, the save answered \(String(describing: edited)) and a read found \(String(describing: reread)), not \(second).")
+            }
+            _ = try await cloud.send(nil, account: account)
+            if let left = try await cloud.own(account: account, schema: schema)?.value {
+                problems.append("After the deletion, a read still found \(left).")
+            }
+        } catch {
+            problems.append("The check threw \(error)")
+        }
+        return (problems, notes)
     }
 }

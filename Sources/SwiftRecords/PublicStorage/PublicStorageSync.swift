@@ -3,8 +3,6 @@ import Foundation
 import Observation
 import os
 
-private let publicStorageLogger = Logger(subsystem: "SwiftRecords", category: "PublicStorage")
-
 @MainActor @Observable
 final class PublicStorageSync<Element: Codable> {
     typealias Entry = PublicStorageCloud<Element>.Entry
@@ -50,7 +48,7 @@ final class PublicStorageSync<Element: Codable> {
     init(cloud: PublicStorageCloud<Element>) {
         self.cloud = cloud
         do {
-            _ = try CKEncoder().recordType(for: Element.self)
+            _ = try cloud.schema()
             let file = try outboxFile()
             if FileManager.default.fileExists(atPath: file.path) {
                 outbox = try JSONDecoder().decode(Outbox.self, from: Data(contentsOf: file))
@@ -105,10 +103,23 @@ final class PublicStorageSync<Element: Codable> {
         }
     }
 
+    /// Queues `value` as the account's contribution, or its deletion when `nil`. Before the first refresh has learned
+    /// the account, it waits for that refresh, and fails with `notAuthenticated` only when no one is signed in.
     func submit(_ value: Element?, cached: Data) {
         do {
-            _ = try CKEncoder().recordType(for: Element.self)
-            guard let account = outbox.account else { throw CKError(.notAuthenticated) }
+            _ = try cloud.schema()
+            guard let account = outbox.account else {
+                Task {
+                    await refresh()
+                    if outbox.account == nil {
+                        writeError = CKError(.notAuthenticated)
+                        logFailure(CKError(.notAuthenticated), during: "Queueing a contribution")
+                    } else {
+                        submit(value, cached: cached)
+                    }
+                }
+                return
+            }
             restore(cached)
             outbox.drafts[account] = Draft(revision: UUID(), value: value)
             writeError = nil
@@ -142,7 +153,7 @@ final class PublicStorageSync<Element: Codable> {
 
     private func load(generation: Int) async {
         do {
-            _ = try CKEncoder().recordType(for: Element.self)
+            _ = try cloud.schema()
             let account = try await currentAccount()
             guard generation == accountGeneration else { return }
             if account != outbox.account {
@@ -189,7 +200,7 @@ final class PublicStorageSync<Element: Codable> {
 
     private func currentAccount() async throws -> String? {
         do {
-            return try await cloud.container.userRecordID().recordName
+            return try await cloud.cloudContainer.userRecordID().recordName
         } catch let error as CKError where error.code == .notAuthenticated {
             return nil
         }

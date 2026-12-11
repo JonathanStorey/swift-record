@@ -9,6 +9,11 @@ engines from nothing at every fetch (`CKRecordServer(container:refetchesEverythi
 every record that exists, and deletes each synced value with nothing to send that did not come back, as deleted
 elsewhere. The scenarios that need a fault, such as signing out, are not run here. The in-memory tests run all of them.
 
+Then it checks `PublicStorage` against the container's public database (`PublicStorage.check(_:then:key:in:)`, SPI):
+one contribution saved, read back by name and through the collection's query, edited, and deleted, in a new collection
+each run. It prints the creator CloudKit reports for the account's own record, and whether the query ran. The query
+needs the `SD_collection` field queryable and the creation date sortable in the development schema.
+
 ```sh
 LiveTests/run.sh
 ```

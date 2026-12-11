@@ -80,8 +80,9 @@ becomes eligible to send after 500 ms without another edit. Transient failures r
 ## Sign-in and offline behavior
 
 - Public reads work without a signed-in iCloud account when the CloudKit schema grants public read access.
-  A save or delete attempted before PublicStorage knows the account produces `.error` with CloudKit’s
-  `notAuthenticated` error. The visible list stays as it was.
+  A save or delete made before the first refresh has learned the account waits for that refresh. It produces
+  `.error` with CloudKit’s `notAuthenticated` error only when no one is signed in, and the visible list stays as
+  it was.
 - After PublicStorage knows the account, an offline save or delete is applied locally and persisted to an
   account-scoped file. Pending changes survive closing the window or relaunching the app. PublicStorage verifies
   the active iCloud account before uploading them. An account switch keeps the previous account’s drafts queued
@@ -94,18 +95,37 @@ becomes eligible to send after 500 ms without another edit. Transient failures r
 
 1. Enable the app’s iCloud capability with CloudKit and configure its default container.
 2. Define a record type with the model’s Swift name, such as `Like`, and the fields used by its coding keys.
-   For each type, add the queryable String field `publicStorageCollection` and make the server creation date
-   sortable. Deploy the schema to production for released apps.
+   For each type, add the queryable String field `SD_collection` and make the server creation date sortable.
+   Deploy the schema to production for released apps.
 3. Grant public reads to `_world`, record creation to `_icloud`, and writes to `_creator`.
 
-`CKEncoder` and `CKDecoder` map plain `Codable` values to and from CloudKit using each coding key as a field
-name. Supported values use native CloudKit field types. Values that need JSON, such as nested structs, use
-JSON bytes in their own field. Keep deployed field types stable. The encoder rejects incompatible type and
-field names and unsupported SwiftDatabase wrappers. Use `encode(_:recordName:in:)` to validate a raw record
-name before constructing a `CKRecord.ID`.
+> [!IMPORTANT]
+> Add the indexes, and deploy them, before real records exist. An index added later may never cover the records
+> saved before it, so they would never appear in the collection.
+
+Records use the same fields as every other record SwiftRecords writes, as `CKRecordEncoder` describes: each
+coding key with a CloudKit field type is its own field, and everything else, such as a nested struct, goes in one
+readable `json` String field. Dates are `Double` seconds, so they round-trip exactly. Keep deployed field types
+stable. A type whose name CloudKit refuses, a generic type, and a type with an `@Encrypted` property, which the
+public database cannot encrypt, are refused.
+
+## How a contribution is found
+
+Each account's contribution is the record named by a digest of the type, the collection key and the account's
+user record name, and the `_creator` write role lets only the account that created it change it. A record at any
+other name, or created by another account, is ignored, so no one can add entries for someone else. CloudKit reports
+the signed-in account's own records as created by `CKCurrentUserDefaultName` rather than its user record name, and
+PublicStorage counts those as the account's.
+
+Every save sends the whole record, so it takes no fetch first. PublicStorage checks that the signed-in account is
+still the one that made the change, so a draft never goes out under another account.
+
+User record names are visible as the creators of public records, so someone could create a record at another
+account's name first, and that account could then not contribute to the collection. CloudKit offers no way to
+reserve a name, and the record would be ignored by everyone else.
 
 PublicStorage asserts on a contribution encoding failure in debug builds and reports `.error` in release
-builds. If an individual server record cannot be decoded, the rest of the collection still loads.
+builds. If a record cannot be read or decoded, the rest of the collection still loads.
 
 To inspect sync, filter Xcode or Console logs by subsystem `SwiftRecords` and category `PublicStorage`. Enable
 debug-level messages to see successful operations and retry delays.
