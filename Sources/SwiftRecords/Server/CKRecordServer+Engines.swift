@@ -128,9 +128,11 @@ extension CKRecordServer {
                     let token = try JSONEncoder().encode(update.stateSerialization)
                     try session.transaction { $0.save(token: token, for: key) }
                 case .accountChange(let change):
+                    logger.debug("Account change in \(key, privacy: .public)")
                     // Both engines report the same change: the private one acts for both.
                     if key == "private" { try await changeAccount(change.changeType) }
                 case .fetchedDatabaseChanges(let changes):
+                    logger.debug("Fetched \(changes.modifications.count) changed and \(changes.deletions.count) removed zones in \(key, privacy: .public)")
                     try changeZones(changes)
                 case .fetchedRecordZoneChanges(let changes):
                     try await fetched(changes)
@@ -148,6 +150,7 @@ extension CKRecordServer {
                     if let error { logger.error("Fetch failed: \(String(describing: error), privacy: .public)") }
                     await report { $0.error = error }
                 case .didFetchChanges:
+                    logger.debug("Fetch ended in \(key, privacy: .public)")
                     await report { status in
                         status.fetching.remove(key)
                         status.lastFetch = .now
