@@ -162,16 +162,10 @@ extension CKRecordEncoder {
 }
 
 private extension CKRecordEncoder {
-    /// Names CloudKit keeps for a record's own properties, and the `json` field.
-    static let reserved: Set<String> = [
-        "creationDate", "creatorUserRecordID", "json", "lastModifiedUserRecordID", "modificationDate", "modifiedByDevice",
-        "parent", "recordChangeTag", "recordID", "recordName", "recordType", "share",
-    ]
-
     /// Whether CloudKit accepts `key` as a field name: an ASCII letter, then letters, digits and underscores, at most
     /// 255 in all, and not a name it keeps for itself.
     static func isFieldName(_ key: String) -> Bool {
-        CKRecord.accepts(name: key) && !reserved.contains(key)
+        CKRecord.accepts(fieldName: key) && key != "json"
     }
 
     /// `others` as JSON text with sorted keys, or `nil` when there are none.
@@ -181,7 +175,9 @@ private extension CKRecordEncoder {
         guard !others.isEmpty, let data = try? encoder.encode(JSONRepresentation.object(others)) else { return nil }
         return String(decoding: data, as: UTF8.self) as NSString
     }
+}
 
+extension CKRecordEncoder {
     /// The field for `value` under `schema`, or `nil` when CloudKit has no field type for it.
     func field(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
@@ -198,7 +194,7 @@ private extension CKRecordEncoder {
     }
 
     /// The field for a single `value` under `schema`, or `nil` when CloudKit has no field type for it.
-    func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
+    private func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
         case (.boolean, .bool(let flag)):
             NSNumber(value: Int64(flag ? 1 : 0))

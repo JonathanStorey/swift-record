@@ -64,6 +64,21 @@ The app needs the iCloud capability with CloudKit, the Remote notifications back
 in its Info.plist. CI compiles the server and tests its record mapping and a round trip through an in-memory cloud,
 since the engines need a signed-in device.
 
+## Public CloudKit collections
+
+`PublicStorage` lets a SwiftUI view read a public collection and give each iCloud account one contribution.
+
+```swift
+@PublicStorage("post-123") var likes: [Like]
+
+// In a view action
+$likes.save(Like(emoji: "👍"))
+$likes.delete()
+```
+
+For the projected API, offline behavior, and CloudKit setup, see the
+[PublicStorage guide](Sources/SwiftRecords/PublicStorage/README.md).
+
 ## Requirements
 
 - [swift-database](https://github.com/JonathanStorey/swift-database), which it imports as `SwiftDatabase`

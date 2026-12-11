@@ -21,6 +21,15 @@ extension CKRecord.ID {
 }
 
 extension CKRecord {
+    private static let reservedFieldNames: Set<String> = [
+        "creationDate", "creatorUserRecordID", "lastModifiedUserRecordID", "modificationDate", "modifiedByDevice",
+        "parent", "recordChangeTag", "recordID", "recordName", "recordType", "share",
+    ]
+
+    static func accepts(fieldName: String) -> Bool {
+        accepts(name: fieldName) && !reservedFieldNames.contains(fieldName)
+    }
+
     /// Whether `name` follows CloudKit's rule for field names: an ASCII letter, then ASCII letters, digits and
     /// underscores, at most 255 in all. Record types keep to it too, since Apple documents no rule for them.
     static func accepts(name: String) -> Bool {
