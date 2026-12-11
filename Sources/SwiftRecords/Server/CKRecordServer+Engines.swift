@@ -44,6 +44,9 @@ extension CKRecordServer {
             /// During a fetch from nothing that `startOver()` began, each of the user's own zones the server listed,
             /// with every record it sent in it, so `removeUnfetched()` finds what was deleted elsewhere.
             var refetched: [CKRecordZone.ID: Set<CKRecord.ID>]?
+            /// The keys of the engines that started from nothing and have not finished a fetch, whose zone deletions
+            /// are the server's history rather than news.
+            var fresh: Set<String> = []
         }
 
         init(service: any Service, session: Session, status: Status) {
@@ -95,7 +98,10 @@ extension CKRecordServer {
                 "private": service.makeEngine(for: .private, from: tokens["private"], delegate: delegate),
                 "shared": service.makeEngine(for: .shared, from: tokens["shared"], delegate: delegate),
             ]
-            state.withLock { $0.engines = engines }
+            state.withLock { state in
+                state.engines = engines
+                state.fresh = Set(engines.keys.filter { tokens[$0] == nil })
+            }
         }
 
         /// Replaces the engines with new ones that start from nothing, and hands them every pending value, so their next
@@ -174,7 +180,7 @@ extension CKRecordServer {
                     if key == "private" { try await changeAccount(change) }
                 case .fetchedDatabaseChanges(let modified, let deleted):
                     logger.debug("Fetched \(modified.count) changed and \(deleted.count) removed zones in \(key, privacy: .public)")
-                    try changeZones(modified: modified, deleted: deleted)
+                    try changeZones(modified: modified, deleted: deleted, fresh: state.withLock { $0.fresh.contains(key) })
                 case .fetchedRecordZoneChanges(let modified, let deleted):
                     try await fetched(modified: modified, deleted: deleted)
                 case .sentDatabaseChanges(let saved, let failed):
@@ -191,6 +197,7 @@ extension CKRecordServer {
                     await report { $0.error = error }
                 case .didFetchChanges:
                     logger.debug("Fetch ended in \(key, privacy: .public)")
+                    state.withLock { _ = $0.fresh.remove(key) }
                     if key == "private" { try removeUnfetched() }
                     await report { status in
                         status.fetching.remove(key)
@@ -371,7 +378,14 @@ extension CKRecordServer {
         /// is removed here and the engines start over. When the user reset their encrypted data while recovering
         /// their account, the server lost what it held in each zone reset, so its values are kept and sent again as
         /// new, and the engines start over.
-        private func changeZones(modified: [CKRecordZone.ID], deleted deletions: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)]) throws(DatabaseError) {
+        ///
+        /// An engine that started from nothing hears of every zone ever deleted, such as one removed long ago whose
+        /// name the app uses again. Those are history: they delete only values that synced, never one waiting to be
+        /// sent, and never start the engines over, which would hear the same history again. A zone the same fetch
+        /// lists as existing was deleted and made again, and is left as it is.
+        private func changeZones(modified: [CKRecordZone.ID], deleted: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)],
+                                 fresh: Bool) throws(DatabaseError) {
+            let deletions = deleted.filter { !modified.contains($0.zoneID) }
             let added = modified.filter(\.isOwn)
             state.withLock { state in
                 state.zones.formUnion(added)
@@ -380,8 +394,24 @@ extension CKRecordServer {
             }
             let deleted = deletions.map(\.zoneID)
             state.withLock { $0.zones.subtract(deleted) }
+            // Each value of the zones deleted in the server's history that synced, read before the transaction.
+            var synced: [Snapshot.ID] = []
+            if fresh, !deletions.isEmpty {
+                let pending: Set<Snapshot.ID> = Set(try session.pending().map(\.id))
+                for deletion in deletions {
+                    let zone = CKRecordServer.zone(for: deletion.zoneID, in: session)
+                    for type in session.schemas.keys {
+                        synced += try session.fetch(type, where: .constant(true), in: zone).filter { $0.tag != nil && !pending.contains($0.id) }.map(\.id)
+                    }
+                }
+            }
             var purged = false, reset = false
             try session.transaction { batch in
+                if fresh {
+                    for deletion in deletions { batch.save(token: nil, for: deletion.zoneID.shareKey) }
+                    for id in synced { batch.delete(id: id) }
+                    return
+                }
                 for deletion in deletions {
                     let zone = CKRecordServer.zone(for: deletion.zoneID, in: session)
                     // A zone gone from the server took its share with it.
