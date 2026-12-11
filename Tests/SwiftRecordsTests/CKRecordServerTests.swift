@@ -2,6 +2,7 @@ import CloudKit
 import Foundation
 @testable import SwiftRecords
 import SwiftDatabase
+import Synchronization
 import Testing
 import Versioning
 
