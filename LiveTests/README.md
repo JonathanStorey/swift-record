@@ -6,8 +6,8 @@ of the container's private database before and after the run.
 
 One process is one device to iCloud, and an engine never fetches its own device's changes, so each server starts its
 engines from nothing at every fetch (`CKRecordServer(container:refetchesEverything:)`, SPI for tests only). That reads
-every record that exists, but never a deletion, so the four scenarios that check one are not run here, nor those that
-need a fault such as signing out. The in-memory tests run all of them.
+every record that exists, and deletes each synced value with nothing to send that did not come back, as deleted
+elsewhere. The scenarios that need a fault, such as signing out, are not run here. The in-memory tests run all of them.
 
 ```sh
 LiveTests/run.sh

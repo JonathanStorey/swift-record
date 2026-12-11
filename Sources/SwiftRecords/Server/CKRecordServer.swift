@@ -66,17 +66,19 @@ public final class CKRecordServer: SyncableServer {
     /// rather than what changed, for a live test running two devices in one process.
     ///
     /// An engine leaves out what its own device changed, and two servers in one process are one device, so neither
-    /// would see the other's changes. A fetch from nothing lists every record that exists, so it sees them, though
-    /// never a deletion. Never use it in an app.
+    /// would see the other's changes. A fetch from nothing lists every record that exists, so it sees them, and a
+    /// synced value with no change to send that did not come back is deleted, as removed elsewhere. Never use it in
+    /// an app.
     @_spi(Testing) public init(container: CKContainer, refetchesEverything: Bool) {
         self.service = container
         self.refetchesEverything = refetchesEverything
     }
 
-    /// A server whose account and engines come from `service`, such as a test's stand-in for iCloud.
-    init(service: any Service) {
+    /// A server whose account and engines come from `service`, such as a test's stand-in for iCloud, and whose every
+    /// fetch starts from nothing when `refetchesEverything` is true.
+    init(service: any Service, refetchesEverything: Bool = false) {
         self.service = service
-        self.refetchesEverything = false
+        self.refetchesEverything = refetchesEverything
     }
 
     /// Whether each fetch starts the engines from nothing, for a live test.
@@ -121,6 +123,7 @@ public final class CKRecordServer: SyncableServer {
             fetched.insert(ObjectIdentifier(engine))
             do { try await engine.fetch() } catch let error as CKError where error.code == .partialFailure {}
         }
+        if refetchesEverything { try started().removeUnfetched() }
     }
 
     /// Sends every pending change now, to the private database, then the shared one, and throws what fails.

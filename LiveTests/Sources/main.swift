@@ -10,8 +10,8 @@ import SwiftDatabaseTesting
 ///
 /// Both devices of a scenario run in this one process, which iCloud sees as one device, and an engine never fetches
 /// its own device's changes. So each server starts its engines from nothing at every fetch, which reads every record
-/// that exists. That never shows a deletion, so the scenarios that check one are left out, and so are those needing a
-/// fault, such as signing out, which only the in-memory tests bring about.
+/// that exists, and deletes each synced value that did not come back. The scenarios needing a fault, such as signing
+/// out, are left out, since only the in-memory tests bring them about.
 
 /// iCloud as the scenarios meet it: each device is a `CKRecordServer` for the live container.
 struct LiveCloud: SyncHarness {
@@ -21,9 +21,6 @@ struct LiveCloud: SyncHarness {
         CKRecordServer(container: container, refetchesEverything: true)
     }
 }
-
-/// The scenarios that check a deletion reached the other device, which a fetch from nothing cannot show.
-let deletions: Set<SyncScenario> = [.delete, .deleteZone, .removeReference, .deleteFollowsRule]
 
 /// Removes every zone of the private database but the default one, so a run never meets another's records.
 func removeZones(in container: CKContainer) async {
@@ -44,7 +41,7 @@ func runScenarios() async -> Int32 {
     print("Container \(container.containerIdentifier ?? "")")
     await removeZones(in: container)
 
-    let scenarios: [SyncScenario] = SyncScenarios<LiveCloud>.supported.filter { !deletions.contains($0) }
+    let scenarios: [SyncScenario] = SyncScenarios<LiveCloud>.supported
     var failures = 0
     for scenario in scenarios {
         let start: ContinuousClock.Instant = .now

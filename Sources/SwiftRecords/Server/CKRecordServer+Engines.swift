@@ -41,6 +41,9 @@ extension CKRecordServer {
             /// changed. A record is never sent again while it is here, since the second send would carry the tag the
             /// first replaces, which CloudKit refuses as changed on the server.
             var sending: [CKRecord.ID: Data] = [:]
+            /// During a fetch from nothing that `startOver()` began, each of the user's own zones the server listed,
+            /// with every record it sent in it, so `removeUnfetched()` finds what was deleted elsewhere.
+            var refetched: [CKRecordZone.ID: Set<CKRecord.ID>]?
         }
 
         init(service: any Service, session: Session, status: Status) {
@@ -99,7 +102,35 @@ extension CKRecordServer {
         /// fetch reads everything the server holds.
         func startOver() throws(DatabaseError) {
             try restart()
+            state.withLock { $0.refetched = [:] }
             try enroll()
+        }
+
+        /// Deletes each value in a zone the last fetch from nothing listed that the server no longer holds: one that
+        /// synced, has no change waiting to be sent, and did not come back. A fetch from nothing lists only what
+        /// exists, so this is how it learns of a deletion made elsewhere.
+        func removeUnfetched() throws(DatabaseError) {
+            let refetched: [CKRecordZone.ID: Set<CKRecord.ID>]? = state.withLock { state in
+                defer { state.refetched = nil }
+                return state.refetched
+            }
+            guard let refetched, !refetched.isEmpty else { return }
+            let pending: Set<Snapshot.ID> = Set(try session.pending().map(\.id))
+            var gone: [Snapshot.ID] = []
+            for (zoneID, records) in refetched {
+                let zone: Zone = CKRecordServer.zone(for: zoneID, in: session)
+                for type in session.schemas.keys {
+                    for row in try session.fetch(type, where: .constant(true), in: zone) where row.tag != nil && !pending.contains(row.id) {
+                        guard let recordID = CKRecordServer.recordID(for: row.id), !records.contains(recordID) else { continue }
+                        gone.append(row.id)
+                    }
+                }
+            }
+            guard !gone.isEmpty else { return }
+            logger.debug("Removing \(gone.count) values the server no longer holds")
+            try session.transaction { batch in
+                for id in gone { batch.delete(id: id) }
+            }
         }
 
         /// Replaces the engines with new ones that start from nothing, as after the account changed, and ignores
@@ -334,7 +365,11 @@ extension CKRecordServer {
         /// new, and the engines start over.
         private func changeZones(modified: [CKRecordZone.ID], deleted deletions: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)]) throws(DatabaseError) {
             let added = modified.filter(\.isOwn)
-            state.withLock { $0.zones.formUnion(added) }
+            state.withLock { state in
+                state.zones.formUnion(added)
+                guard state.refetched != nil else { return }
+                for zoneID in added where state.refetched?[zoneID] == nil { state.refetched?[zoneID] = [] }
+            }
             let deleted = deletions.map(\.zoneID)
             state.withLock { $0.zones.subtract(deleted) }
             var purged = false, reset = false
@@ -361,6 +396,10 @@ extension CKRecordServer {
         /// Saves the values and removals the server sent. A zone's share is kept as a token rather than a value, so the
         /// server knows offline what the user may do in the zone. Any other record that is not a value is left out.
         private func fetched(modified: [CKRecord], deleted: [CKRecord.ID]) async throws {
+            state.withLock { state in
+                guard state.refetched != nil else { return }
+                for record in modified { state.refetched?[record.recordID.zoneID, default: []].insert(record.recordID) }
+            }
             var rows = modified.compactMap { decode($0) }
             rows += deleted.compactMap { CKRecordServer.identifier(for: $0, in: session) }.map { Snapshot(id: $0, json: nil, tag: nil) }
             let shares = modified.compactMap { $0 as? CKShare }.filter { $0.recordID.recordName == CKRecordNameZoneWideShare }

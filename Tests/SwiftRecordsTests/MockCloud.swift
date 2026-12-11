@@ -47,15 +47,21 @@ final class MockCloud: SyncHarness {
     }
 
     let state = Mutex(State())
+    /// Whether each device's server starts its engines from nothing at every fetch, as the live smoke run's do.
+    let refetchesEverything: Bool
     /// The cloud's copies of asset files, removed with the cloud.
     let files: URL = FileManager.default.temporaryDirectory.appending(path: "MockCloud-\(UUID().uuidString)")
+
+    init(refetchesEverything: Bool = false) {
+        self.refetchesEverything = refetchesEverything
+    }
 
     deinit {
         try? FileManager.default.removeItem(at: files)
     }
 
     func makeServer() -> CKRecordServer {
-        CKRecordServer(service: MockDevice(cloud: self))
+        CKRecordServer(service: MockDevice(cloud: self), refetchesEverything: refetchesEverything)
     }
 
     static func supports(_ fault: SyncFault) -> Bool { true }
