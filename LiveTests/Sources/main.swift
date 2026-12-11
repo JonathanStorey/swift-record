@@ -35,7 +35,7 @@ final class Device {
         self.server = CKRecordServer(container: container)
         self.database = try Database(for: [Note.self, Photo.self], server: server, file: directory.appending(path: "Database.sqlite"))
     }
-}}
+}
 
 /// A scenario's failure, with what was expected.
 struct Failed: Error, CustomStringConvertible {
