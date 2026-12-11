@@ -125,8 +125,9 @@ final class MockEngine: CKRecordServer.SyncEngine {
     struct State: Codable {
         /// The account it last fetched from.
         var account: String?
-        /// The last change it fetched.
-        var sequence: Int = 0
+        /// The last change it fetched, or `nil` before its first fetch, which reports what the cloud holds rather than
+        /// what changed.
+        var sequence: Int?
         /// The cloud's redeliveries when it last fetched.
         var redeliveries: Int = 0
     }
@@ -199,14 +200,14 @@ final class MockEngine: CKRecordServer.SyncEngine {
         let (zones, deletions, records, removals, latest) = device.cloud.state.withLock { cloud in
             let stored: MockCloud.Account = cloud.accounts[account] ?? MockCloud.Account()
             // Everything, as for a new engine, after a redelivery or with no state.
-            let since: Int = saved.redeliveries == cloud.redeliveries ? saved.sequence : 0
-            let zoneChanges = stored.zoneChanges.filter { $0.sequence > since }
-            let zones: [CKRecordZone.ID] = since == 0 ? Array(stored.zones) : zoneChanges.filter { $0.deletion == nil }.map(\.zoneID)
-            let deletions: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)] = since == 0 ? []
+            let since: Int? = saved.redeliveries == cloud.redeliveries ? saved.sequence : nil
+            let zoneChanges = stored.zoneChanges.filter { $0.sequence > since ?? 0 }
+            let zones: [CKRecordZone.ID] = since == nil ? Array(stored.zones) : zoneChanges.filter { $0.deletion == nil }.map(\.zoneID)
+            let deletions: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)] = since == nil ? []
                 : zoneChanges.compactMap { change in change.deletion.map { (change.zoneID, $0) } }
-            let changed = stored.records.filter { $0.value.sequence > since }.sorted { $0.value.sequence < $1.value.sequence }
+            let changed = stored.records.filter { $0.value.sequence > since ?? 0 }.sorted { $0.value.sequence < $1.value.sequence }
             let records: [CKRecord] = changed.compactMap { $0.value.record?.copied(tag: $0.value.record?.recordChangeTag) }
-            let removals: [CKRecord.ID] = since == 0 ? [] : changed.filter { $0.value.record == nil }.map(\.key)
+            let removals: [CKRecord.ID] = since == nil ? [] : changed.filter { $0.value.record == nil }.map(\.key)
             return (zones, deletions, records, removals, State(account: account, sequence: stored.sequence, redeliveries: cloud.redeliveries))
         }
         if !zones.isEmpty || !deletions.isEmpty {
