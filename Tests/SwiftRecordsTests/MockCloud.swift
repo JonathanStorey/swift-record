@@ -208,10 +208,12 @@ final class MockEngine: CKRecordServer.SyncEngine {
             // Everything, as for a new engine, after a redelivery or with no state.
             let since: Int? = saved.redeliveries == cloud.redeliveries ? saved.sequence : nil
             let zoneChanges = stored.zoneChanges.filter { $0.sequence > since ?? 0 }
-            let zones: [CKRecordZone.ID] = since == nil ? Array(stored.zones) : zoneChanges.filter { $0.deletion == nil }.map(\.zoneID)
-            // Like CloudKit, an engine that starts from nothing hears of every zone ever deleted, even one made again.
+            // Like CloudKit, a fetch reports each zone's latest change only, except that an engine that starts from
+            // nothing hears of every zone ever deleted, even one made again.
+            let last: [CKRecordZone.ID: MockCloud.ZoneChange] = Dictionary(zoneChanges.map { ($0.zoneID, $0) }) { $1 }
+            let zones: [CKRecordZone.ID] = since == nil ? Array(stored.zones) : last.values.filter { $0.deletion == nil }.map(\.zoneID)
             let deletions: [(zoneID: CKRecordZone.ID, reason: CKDatabase.DatabaseChange.Deletion.Reason)] =
-                zoneChanges.compactMap { change in change.deletion.map { (change.zoneID, $0) } }
+                (since == nil ? zoneChanges : Array(last.values)).compactMap { change in change.deletion.map { (change.zoneID, $0) } }
             let changed = stored.records.filter { $0.value.sequence > since ?? 0 }.sorted { $0.value.sequence < $1.value.sequence }
             let records: [CKRecord] = changed.compactMap { $0.value.record?.copied(tag: $0.value.record?.recordChangeTag) }
             let removals: [CKRecord.ID] = since == nil ? [] : changed.filter { $0.value.record == nil }.map(\.key)
