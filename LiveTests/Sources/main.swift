@@ -41,8 +41,8 @@ final class Device {
 
     /// Opens the database again with a new server, as the app's next launch would.
     ///
-    /// A sync engine fetches only once it knows something changed: from a push, or when it starts. CloudKit pushes
-    /// another device's change, never one from this Mac, so a device here learns of the other's changes by launching.
+    /// A sync engine fetches only once it knows something changed: from a push, or when it starts. Both devices here
+    /// are one app on one Mac, which gets no push for its own change, so a device learns of the other's by launching.
     func relaunch() throws {
         server = CKRecordServer(container: container)
         database = try Database(for: [Note.self, Photo.self], server: server, file: file)
