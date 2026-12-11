@@ -139,7 +139,7 @@ await scenario("Many values sync in one go") {
     let notes: [Note] = (0..<300).map { Note(id: "bulk-\($0)", title: "Note \($0)") }
     try a.database.transaction { $0.insert(notes, in: zone) }
     try await a.database.sync()
-    try await sync(b, until: { try b.database.count(Note.self, in: zone) == 300 }, "300 notes", attempts: 20)
+    try await sync(b, until: { try b.database.count(Note.self, in: zone) == 300 }, attempts: 20, "300 notes")
 }
 
 await scenario("Removing the zone removes it everywhere") {
