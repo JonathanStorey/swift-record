@@ -139,12 +139,23 @@ struct CKRecordReferenceRoundTripTests {
         var id: String
         var name: String = ""
         @References(to: Note.self) var notes: References<Note>
+
+        // Written out, since Swift 6.3 drops the memberwise init of a type holding a reference.
+        init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
     }
 
     struct Note: Codable, Identifiable {
         var id: String
         var title: String = ""
         @Reference(from: \Folder.notes) var folder: Reference<Folder>
+
+        init(id: String, title: String) {
+            self.id = id
+            self.title = title
+        }
     }
 
     /// A device's database, started, syncing with `store`.
