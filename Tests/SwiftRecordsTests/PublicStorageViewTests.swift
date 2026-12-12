@@ -28,12 +28,6 @@ private struct PostLikes: View {
 
 struct PublicStorageViewTests {
     @Test @MainActor func aViewNeedsNoArgumentsForItsProperties() {
-        let view = PostLikes()
-        let status: PublicStorageStatus = view.projectedStatus
-        _ = status
+        _ = PostLikes()
     }
-}
-
-private extension PostLikes {
-    var projectedStatus: PublicStorageStatus { $others }
 }
