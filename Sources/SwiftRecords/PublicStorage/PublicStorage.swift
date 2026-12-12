@@ -3,56 +3,133 @@ public import SwiftUI
 import Foundation
 import Versioning
 
-/// The state of the current account's contribution.
+/// The state of a `@PublicStorage` property: of the account's own contribution, and of the list it reads.
 public enum PublicStorageStatus: Sendable {
-    /// No local edits are pending.
+    /// Nothing is pending and the last refresh succeeded.
     case synced
-    /// A write is queued, in flight, or scheduled for another attempt.
+    /// A refresh is under way.
+    case loading
+    /// The account's own edit is waiting to be sent, in flight, or scheduled for another attempt.
     case syncing
-    /// A pending write is waiting for a network connection.
+    /// The account's own edit is waiting for a network connection.
     case offline
-    /// A write needs attention.
+    /// A write or the last refresh needs attention.
     case error(any Error)
 }
 
-/// A public CloudKit collection with one writable contribution per iCloud account.
+/// What a `@PublicStorage` property can hold: a list of every other account's contributions, or the account's own one.
+public protocol PublicStorageValue: DiffableByElement {
+    /// What a `@PublicStorage` property holding this value gives as `$`.
+    associatedtype Projection
+}
+
+extension Array: PublicStorageValue where Element: Codable {
+    public typealias Projection = PublicStorageStatus
+}
+
+extension Optional: PublicStorageValue where Wrapped: Codable {
+    public typealias Projection = Binding<Wrapped?>
+}
+
+/// A collection in the app's public CloudKit database, where each iCloud account has at most one contribution, read
+/// as every other account's contributions or as the account's own, by the property's type:
 ///
-/// Read the collection through the wrapped property. Save or delete the account's contribution
-/// through the projected property. Writes update the local view immediately
-/// and sync after a short debounce. The scene restores a lightweight snapshot while CloudKit refreshes.
+/// ```swift
+/// @PublicStorage("post-1") private var others: [Like]   // $others: PublicStorageStatus
+/// @PublicStorage("post-1") private var mine: Like?      // $mine: Binding<Like?>, where nil deletes it
+///
+/// Text("\(others.count + (mine == nil ? 0 : 1)) likes")
+/// ```
+///
+/// The list never holds the account's own contribution, so a view shows and counts it through `mine`. The list changes
+/// only when it refreshes. `mine` changes at once, and its edits are sent shortly after. Both properties of one key
+/// and type share one queue of writes, in every window.
+///
+/// Without a key, the property reads the type's default collection: write `@PublicStorage()`, since a property with
+/// no arguments at all would have to be passed to the view's initializer.
 @MainActor @propertyWrapper
-public struct PublicStorage<Element: Codable>: DynamicProperty {
+public struct PublicStorage<Value: PublicStorageValue>: DynamicProperty where Value.Element: Codable {
+    typealias Query = PublicStorageCloud<Value.Element>.Query
+
     @Environment(\.scenePhase) private var scenePhase
     @SceneStorage private var data: Data
     @State private var viewState = ViewState()
 
-    private let cloud: PublicStorageCloud<Element>
+    private let cloud: PublicStorageCloud<Value.Element>
+    /// The list this reads, or `nil` for the account's own contribution.
+    private let query: Query?
+    /// The value: the list, or the account's own contribution.
+    private let read: @MainActor (PublicStorageSync<Value.Element>, Data) -> Value
+    /// `$`: the status for a list, or a `Binding` for the account's own contribution.
+    private let project: @MainActor (PublicStorageSync<Value.Element>, Binding<Data>) -> Value.Projection
 
-    /// Uses the app's default CloudKit container. Other contributions appear oldest first, with yours last.
-    public init(_ key: String) {
-        let cloud = PublicStorageCloud<Element>(identity: key)
-        self.cloud = cloud
-        self._data = SceneStorage(wrappedValue: Data(), "SwiftRecords.PublicStorage." + cloud.storageKey)
+    public var wrappedValue: Value {
+        read(sync, data)
     }
 
-    public var wrappedValue: [Element] {
-        sync.collection(cached: data)
+    public var projectedValue: Value.Projection {
+        project(sync, $data)
     }
 
-    public var projectedValue: Projection {
-        Projection(sync: sync, storage: $data)
+    /// The state of the account's own contribution, and of the list this reads.
+    public var status: PublicStorageStatus {
+        sync.status(of: query)
     }
 
-    /// Reloads the public collection and retries pending changes.
+    /// Reads the collection again, and gives a waiting write another try.
     public func refresh() async {
-        await projectedValue.refresh()
+        sync.restore(data, for: query)
+        await sync.refresh(query)
+        Self.keep(sync, query, in: $data)
+    }
+
+    /// Every other account's contribution to the collection `key`, oldest first, all of them.
+    public init<Element>(_ key: String = "") where Value == [Element] {
+        self.init(key, list: Query(sort: nil, order: .forward, limit: nil))
+    }
+
+    /// Every other account's contribution to the collection `key`, sorted by `sort` in `order`, at most `limit` of them,
+    /// which CloudKit sorts and limits, so a long collection is not read whole.
+    ///
+    /// `sort` must name a stored top-level property CloudKit holds as one number, string or date. Before release,
+    /// mark its field sortable when deploying the schema.
+    public init<Element, Sorted: Comparable>(_ key: String = "", sort: KeyPath<Element, Sorted>, order: SortOrder = .forward, limit: Int? = nil)
+    where Value == [Element] {
+        self.init(key, list: Query(sort: sort, order: order, limit: limit))
+    }
+
+    /// The list `query` reads from the collection `key`.
+    private init<Element>(_ key: String, list query: Query) where Value == [Element] {
+        self.init(key, query: query, read: { sync, cached in sync.others(for: query, cached: cached) },
+                  project: { sync, _ in sync.status(of: query) })
+    }
+
+    /// The account's own contribution to the collection `key`, read by its name. Set it through `$` to save it, or to
+    /// `nil` to delete it.
+    public init<Element>(_ key: String = "") where Value == Element? {
+        self.init(key, query: nil, read: { sync, cached in sync.mine(cached: cached) }, project: { sync, storage in
+            Binding(get: { @MainActor in sync.mine(cached: storage.wrappedValue) }, set: { @MainActor value in
+                sync.submit(value)
+                Self.keep(sync, nil, in: storage)
+            })
+        })
+    }
+
+    private init(_ key: String, query: Query?, read: @escaping @MainActor (PublicStorageSync<Value.Element>, Data) -> Value,
+                 project: @escaping @MainActor (PublicStorageSync<Value.Element>, Binding<Data>) -> Value.Projection) {
+        let cloud = PublicStorageCloud<Value.Element>(identity: key)
+        self.cloud = cloud
+        self.query = query
+        self.read = read
+        self.project = project
+        _data = SceneStorage(wrappedValue: Data(), "SwiftRecords.PublicStorage.\(cloud.storageKey).\(query?.name ?? "mine")")
     }
 
     public nonisolated func update() {
         MainActor.assumeIsolated { updateOnMainActor() }
     }
 
-    private var sync: PublicStorageSync<Element> {
+    private var sync: PublicStorageSync<Value.Element> {
         if let current = viewState.sync, current.cloud.storageKey == cloud.storageKey {
             return current
         }
@@ -62,7 +139,7 @@ public struct PublicStorage<Element: Codable>: DynamicProperty {
     }
 
     private func updateOnMainActor() {
-        let projection = projectedValue
+        let (sync, query, storage) = (sync, query, $data)
         let key = cloud.storageKey
         let reload = viewState.key != key || (scenePhase == .active && viewState.phase != .active)
         viewState.key = key
@@ -71,59 +148,22 @@ public struct PublicStorage<Element: Codable>: DynamicProperty {
         guard reload else { return }
         Task { @MainActor in
             guard viewState.key == key else { return }
-            projection.sync.restore(projection.storage.wrappedValue)
-            await projection.sync.refresh()
+            sync.restore(storage.wrappedValue, for: query)
+            await sync.refresh(query)
             guard viewState.key == key else { return }
-            projection.saveSnapshot()
+            Self.keep(sync, query, in: storage)
         }
     }
 
-    /// Reads, edits, and tracks sync for the current account's contribution.
-    @MainActor
-    public struct Projection {
-        fileprivate let sync: PublicStorageSync<Element>
-        fileprivate let storage: Binding<Data>
-
-        public var value: Element? { sync.contribution(cached: storage.wrappedValue) }
-        public var status: PublicStorageStatus { sync.status }
-        public var isRefreshing: Bool { sync.isRefreshing }
-        public var refreshError: (any Error)? { sync.refreshError }
-
-        /// Assigning a value queues a save. Assigning `nil` queues a deletion.
-        public var binding: Binding<Element?> {
-            Binding(get: { @MainActor in value }, set: { @MainActor in submit($0) })
-        }
-
-        public func save(_ value: Element) {
-            submit(value)
-        }
-
-        public func delete() {
-            submit(nil)
-        }
-
-        /// Reloads the public collection and retries pending changes.
-        public func refresh() async {
-            sync.restore(storage.wrappedValue)
-            await sync.refresh()
-            saveSnapshot()
-        }
-
-        private func submit(_ value: Element?) {
-            sync.submit(value, cached: storage.wrappedValue)
-            saveSnapshot()
-        }
-
-        fileprivate func saveSnapshot() {
-            let cached = storage.wrappedValue
-            if let snapshot = sync.snapshot(cached: cached), snapshot != cached {
-                storage.wrappedValue = snapshot
-            }
+    /// Keeps what the view shows in its scene's storage, so it shows at once when the scene returns.
+    private static func keep(_ sync: PublicStorageSync<Value.Element>, _ query: Query?, in storage: Binding<Data>) {
+        if let snapshot = sync.snapshot(for: query), snapshot != storage.wrappedValue {
+            storage.wrappedValue = snapshot
         }
     }
 
     private final class ViewState {
-        var sync: PublicStorageSync<Element>?
+        var sync: PublicStorageSync<Value.Element>?
         var key: String?
         var phase: ScenePhase?
     }
@@ -156,40 +196,45 @@ private final class PublicStorageRegistry {
     }
 }
 
-extension PublicStorage where Element: Equatable {
+extension PublicStorage where Value.Element: Equatable {
     /// Plays a contribution's life against the public database of `container`, in the collection `key`, and returns
     /// what went wrong, and a note on each step, such as the creator CloudKit reports for the account's own record.
     ///
-    /// It saves `first`, reads it back directly and through the collection's query, then saves `second` over it.
-    /// Then it saves `third` as another of the account's devices would, edited from `first` without having seen
-    /// `second`, which must merge with `second` into `merged`. Then it deletes the contribution.
+    /// It saves `first` and reads it back by name. It lists the collection, unsorted and then sorted by `sort` with a
+    /// limit, each of which must run and leave the account's own contribution out. It saves `second` over it, then
+    /// `third` as another of the account's devices would, edited from `first` without having seen `second`, which must
+    /// merge with `second` into `merged`. Then it deletes the contribution.
     @_spi(Testing)
-    public static func check(_ first: Element, then second: Element, meanwhile third: Element, merging merged: Element,
+    public static func check(_ first: Value.Element, then second: Value.Element, meanwhile third: Value.Element,
+                             merging merged: Value.Element, sortedBy sort: PartialKeyPath<Value.Element>,
                              key: String, in container: CKContainer) async -> (problems: [String], notes: [String]) {
-        let cloud = PublicStorageCloud<Element>(identity: key, container: container)
+        let cloud = PublicStorageCloud<Value.Element>(identity: key, container: container)
         var problems: [String] = [], notes: [String] = []
         do {
             let schema: JSONSchema = try cloud.schema()
             let account: String = try await container.userRecordID().recordName
             let id = CKRecord.ID(recordName: cloud.name(for: account))
-            let original: PublicStorageCloud<Element>.Entry? = try await cloud.send(first, modified: .now, base: nil, account: account)
+            let original: PublicStorageCloud<Value.Element>.Entry? = try await cloud.send(first, modified: .now, base: nil, account: account)
             if original?.value != first { problems.append("The save answered \(String(describing: original?.value)), not \(first).") }
             let record: CKRecord = try await container.publicCloudDatabase.record(for: id)
             notes.append("CloudKit names the account's own record's creator \(record.creatorUserRecordID?.recordName ?? "nil"); the account is \(account).")
-            let own: Element? = try await cloud.own(account: account, schema: schema)?.value
+            let own: Value.Element? = try await cloud.own(account: account, schema: schema)?.value
             if own != first { problems.append("Reading the contribution by name found \(String(describing: own)), not \(first).") }
-            do {
-                let listed: [Element] = try await cloud.load(account: nil).map(\.value)
-                notes.append("The collection's query listed \(listed.count) contribution(s), which may lag a new save.")
-            } catch {
-                problems.append("The collection's query failed: \(error)")
+            for query in [Query(sort: nil, order: .forward, limit: nil), Query(sort: sort, order: .reverse, limit: 5)] {
+                do {
+                    let listed: [Value.Element] = try await cloud.others(account: account, query: query).map(\.value)
+                    notes.append("The query \(query.name) listed \(listed.count) other contribution(s).")
+                    if listed.contains(first) { problems.append("The query \(query.name) listed the account's own contribution.") }
+                } catch {
+                    problems.append("The query \(query.name) failed: \(error)")
+                }
             }
-            let edited: Element? = try await cloud.send(second, modified: .now, base: original, account: account)?.value
-            var reread: Element? = try await cloud.own(account: account, schema: schema)?.value
+            let edited: Value.Element? = try await cloud.send(second, modified: .now, base: original, account: account)?.value
+            var reread: Value.Element? = try await cloud.own(account: account, schema: schema)?.value
             if edited != second || reread != second {
                 problems.append("After the edit, the save answered \(String(describing: edited)) and a read found \(String(describing: reread)), not \(second).")
             }
-            let stale: Element? = try await cloud.send(third, modified: .now, base: original, account: account)?.value
+            let stale: Value.Element? = try await cloud.send(third, modified: .now, base: original, account: account)?.value
             reread = try await cloud.own(account: account, schema: schema)?.value
             if stale != merged || reread != merged {
                 problems.append("After an edit from a device that missed the last one, the save answered \(String(describing: stale)) and a read found \(String(describing: reread)), not \(merged).")

@@ -57,29 +57,71 @@ struct PublicStorageCloud<Element: Codable> {
         Self.digest([String(describing: Element.self), identity, account])
     }
 
-    /// Every readable contribution, with `account`'s own read directly by its name, since a query may not list a record
-    /// saved moments ago. A record that fails to arrive or to decode is left out, and the rest still load.
-    func load(account: String?) async throws -> [Entry] {
+    /// Which contributions a list holds, and in what order.
+    struct Query: Hashable {
+        /// The property sorted by, a top-level one with a CloudKit field type, or `nil` for creation order.
+        let sort: PartialKeyPath<Element>?
+        let order: SortOrder
+        /// The most contributions listed, or `nil` for all.
+        let limit: Int?
+
+        /// A name for the list, unique among a collection's lists, to keep it on this device under.
+        var name: String {
+            "\(sort.map { String(describing: $0) } ?? "created").\(order == .forward ? "forward" : "reverse").\(limit.map(String.init) ?? "all")"
+        }
+    }
+
+    /// Every other account's readable contribution, as `query` lists them, leaving out `account`'s own, and the
+    /// signed-in account's own while `account` is not known yet, since CloudKit names its creator
+    /// `CKCurrentUserDefaultName`. A record that fails to arrive or to decode is left out, and the rest still load.
+    ///
+    /// Without a sort, every contribution is read and ordered by creation date here, so the query needs no sortable
+    /// index. With one, CloudKit sorts and stops at the limit, asking for one more in case one is the account's own.
+    func others(account: String?, query: Query) async throws -> [Entry] {
         let schema: JSONSchema = try schema()
-        let query = CKQuery(recordType: schema.title ?? "",
-                            predicate: NSPredicate(format: "%K == %@", CKRecord.collectionField, collection))
-        var page = try await database.records(matching: query)
-        var entries: [String: Entry] = [:]
+        let request = CKQuery(recordType: schema.title ?? "", predicate: NSPredicate(format: "%K == %@", CKRecord.collectionField, collection))
+        if let sort = query.sort {
+            request.sortDescriptors = [NSSortDescriptor(key: try field(sorting: sort, schema: schema), ascending: query.order == .forward)]
+        }
+        let own: String? = account.map { name(for: $0) }
+        let wanted: Int = query.limit ?? .max
+        var entries: [Entry] = [], names: Set<String> = []
+        var page = try await database.records(matching: request, resultsLimit: query.limit.map { $0 + 1 } ?? CKQueryOperation.maximumResults)
         while true {
-            for (id, result) in page.matchResults {
+            for (id, result) in page.matchResults where entries.count < wanted {
                 switch result {
                 case .success(let record):
-                    if let entry = entry(from: record, account: account, schema: schema) { entries[entry.name] = entry }
+                    guard let entry = entry(from: record, account: account, schema: schema), entry.name != own,
+                          names.insert(entry.name).inserted else { continue }
+                    entries.append(entry)
                 case .failure(let error):
                     publicStorageLogger.error("Reading \(id.recordName, privacy: .public) failed: \(String(describing: error), privacy: .public)")
                 }
             }
-            guard let cursor = page.queryCursor else { break }
+            guard entries.count < wanted, let cursor = page.queryCursor else { break }
             try Task.checkCancellation()
-            page = try await database.records(continuingMatchFrom: cursor)
+            page = try await database.records(continuingMatchFrom: cursor, resultsLimit: query.limit.map { $0 + 1 - entries.count } ?? CKQueryOperation.maximumResults)
         }
-        if let account { entries[name(for: account)] = try await own(account: account, schema: schema) }
-        return Array(entries.values)
+        if query.sort == nil {
+            entries.sort { $0.date == $1.date ? $0.name < $1.name : $0.date < $1.date }
+            if query.order == .reverse { entries.reverse() }
+        }
+        return entries
+    }
+
+    /// The field CloudKit sorts by for `keyPath`: a top-level stored property with a single CloudKit field value.
+    ///
+    /// - Throws: `EncodingError.invalidValue` for any other key path, such as a computed or nested property, a list,
+    ///   or a `Decimal`, which CloudKit holds as text.
+    func field(sorting keyPath: PartialKeyPath<Element>, schema: JSONSchema) throws -> String {
+        guard let path = JSONRepresentation.Path(keyPath: keyPath), path.count == 1, case .key(let name) = path[0],
+              CKRecord.accepts(fieldName: name), name != "json", schema.properties?[name]?.isSortableField == true
+        else {
+            let message = "PublicStorage can sort \(Element.self) only by a stored top-level property CloudKit holds as one number, string or date, not by \(keyPath)."
+            assertionFailure(message)
+            throw EncodingError.invalidValue(keyPath, .init(codingPath: [], debugDescription: message))
+        }
+        return name
     }
 
     /// `account`'s contribution, read directly by its name, or `nil` when it has none.

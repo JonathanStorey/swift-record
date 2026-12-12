@@ -254,6 +254,14 @@ extension JSONSchema {
         }
     }
 
+    /// Whether CloudKit can sort records by this property's field: one number, string or date, not a `Decimal`,
+    /// which it holds as text, an asset, or an encrypted value.
+    var isSortableField: Bool {
+        let schema = unwrapped
+        if case .number(let format) = schema, format == .decimal { return false }
+        return schema.isScalar && !isAsset && !isEncrypted
+    }
+
     /// Throws unless a value of this schema can be a record in the public database: one `checkRecord()` accepts, with
     /// no `@Encrypted` property anywhere, since the public database encrypts nothing.
     func checkPublicRecord() throws {

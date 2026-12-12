@@ -62,11 +62,12 @@ func runScenarios() async -> Int32 {
     }
     // One account's contribution to a public collection, in a collection of its own each run.
     let start: ContinuousClock.Instant = .now
-    let (problems, notes) = await PublicStorage<Probe>.check(
+    let (problems, notes) = await PublicStorage<Probe?>.check(
         Probe(title: "First", note: "Cleared by the edit", tally: ["a": 1]),
         then: Probe(title: "Second", note: nil, tally: ["a": 1]),
         meanwhile: Probe(title: "First", note: "Cleared by the edit", tally: ["c": 3]),
         merging: Probe(title: "Second", note: nil, tally: ["c": 3]),
+        sortedBy: \Probe.title,
         key: "live-\(UUID().uuidString)", in: container)
     for note in notes { print("      \(note)") }
     if problems.isEmpty {

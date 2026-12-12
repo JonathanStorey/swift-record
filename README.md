@@ -69,14 +69,11 @@ since the engines need a signed-in device.
 `PublicStorage` lets a SwiftUI view read a public collection and give each iCloud account one contribution.
 
 ```swift
-@PublicStorage("post-123") var likes: [Like]
-
-// In a view action
-$likes.save(Like(emoji: "👍"))
-$likes.delete()
+@PublicStorage("post-123") private var others: [Like]   // every other account's
+@PublicStorage("post-123") private var mine: Like?      // yours: set $mine to save, nil to delete
 ```
 
-For the projected API, offline behavior, and CloudKit setup, see the
+For sorting and limits, status, offline behavior, and CloudKit setup, see the
 [PublicStorage guide](Sources/SwiftRecords/PublicStorage/README.md).
 
 ## Requirements

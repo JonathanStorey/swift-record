@@ -76,6 +76,25 @@ struct PublicStorageCodecTests {
         #expect(cloud.entry(from: record, account: "_a", schema: schema) == nil)
     }
 
+    @Test func aListSortsByTheFieldOfATopLevelProperty() throws {
+        let cloud = PublicStorageCloud<Like>(identity: "post-123")
+        let schema = try cloud.schema()
+        #expect(try cloud.field(sorting: \Like.count, schema: schema) == "count")
+        #expect(try cloud.field(sorting: \Like.created, schema: schema) == "created")
+        #expect(try cloud.field(sorting: \Like.note, schema: schema) == "note")
+    }
+
+    @Test func eachListHasItsOwnName() {
+        typealias Query = PublicStorageCloud<Like>.Query
+        let names: Set<String> = [
+            Query(sort: nil, order: .forward, limit: nil).name,
+            Query(sort: \Like.count, order: .forward, limit: nil).name,
+            Query(sort: \Like.count, order: .reverse, limit: nil).name,
+            Query(sort: \Like.count, order: .reverse, limit: 5).name,
+        ]
+        #expect(names.count == 4)
+    }
+
     @Test func typesThePublicDatabaseCannotHoldAreRefused() {
         #expect(throws: (any Error).self) { try PublicStorageCloud<Box<Int>>(identity: "x").schema() }
         #expect(throws: (any Error).self) { try PublicStorageCloud<Users>(identity: "x").schema() }

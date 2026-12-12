@@ -1,13 +1,13 @@
 # PublicStorage
 
-`@PublicStorage` gives a SwiftUI view a read-only collection from the public database of the app’s default
-CloudKit container. Use a stable key, such as a post ID, to identify a collection of a given model type.
-Each iCloud account can edit or delete its own contribution.
+`@PublicStorage` gives a SwiftUI view a collection from the public database of the app’s default CloudKit
+container, where each iCloud account has at most one contribution. Use a stable key, such as a post ID, to name a
+collection of a given model type. The property’s type picks what it reads, as `@Referenced` does: a list of every
+other account’s contributions, or the account’s own one.
 
 ## Use in a SwiftUI view
 
 ```swift
-import Foundation
 import SwiftRecords
 import SwiftUI
 
@@ -16,66 +16,79 @@ private struct Like: Codable {
 }
 
 struct PostLikes: View {
-    @PublicStorage("post-123") private var likes: [Like]
+    @PublicStorage("post-123") private var others: [Like]
+    @PublicStorage("post-123") private var mine: Like?
 
     var body: some View {
         List {
-            Text("\(likes.count) likes")
+            // The list never holds your own contribution, so count it through `mine`.
+            Text("\(others.count + (mine == nil ? 0 : 1)) likes")
 
-            if let mine = $likes.value {
+            if let mine {
                 Button("Remove my \(mine.emoji) reaction", role: .destructive) {
-                    $likes.delete()
+                    $mine.wrappedValue = nil
                 }
             } else {
                 Button("Like") {
-                    $likes.save(Like(emoji: "👍"))
+                    $mine.wrappedValue = Like(emoji: "👍")
                 }
             }
 
-            switch $likes.status {
-            case .synced:
-                EmptyView()
-            case .syncing:
-                Text("Syncing…")
-            case .offline:
-                Text("Waiting for a connection")
-            case .error(let error):
+            ForEach(others.indices, id: \.self) { index in
+                Text(others[index].emoji)
+            }
+
+            if case .error(let error) = $others {
                 Text(error.localizedDescription)
             }
         }
         .refreshable {
-            await $likes.refresh()
+            await _others.refresh()
         }
     }
 }
 ```
 
-For a key supplied at runtime, declare `@PublicStorage private var likes: [Like]` and initialize the backing
-property with `_likes = PublicStorage(postID)` in the view’s initializer.
+`$mine` is a `Binding<Like?>`: setting it saves your contribution, and setting it to `nil` deletes it. `mine`
+changes at once, and the edit is sent shortly after. `others` changes only when it refreshes, and never holds your
+own contribution, even before PublicStorage knows your account, so your edits never move rows you can’t identify.
+When no one is signed in, `others` holds every contribution.
 
-`likes` contains the visible contributions. Other people’s contributions appear oldest first by CloudKit’s
-creation date. Your contribution appears last, including during a pending save. Editing yours keeps it in
-that slot. Deleting yours removes it immediately and preserves the order of the other contributions.
+`$others` is the `PublicStorageStatus`. A property of either shape also has `status` and `refresh()` on its backing
+property, such as `_mine.status`. Both properties of one key and type share one queue of writes.
 
-`$likes.value` is your current contribution, if any. Use `$likes.binding` when a control needs a
-`Binding<Like?>`. Setting the binding to a value queues a save, and setting it to `nil` queues a delete.
+Without a key, write `@PublicStorage()`, which reads the type’s default collection. A property with no arguments at
+all would have to be passed to the view’s initializer. For a key supplied at runtime, initialize the backing property
+in the view’s initializer, such as `_others = PublicStorage(postID)`.
+
+## Sorting and limits
+
+```swift
+@PublicStorage("leaderboard", sort: \.score, order: .reverse, limit: 50) private var top: [Score]
+```
+
+Without `sort`, every contribution is read and ordered by creation date, oldest first. With it, CloudKit sorts and
+stops at the limit, so a long collection is not read whole. A limit asks CloudKit for one more, in case one is your
+own. `sort` must name a stored top-level property CloudKit holds as one number, string or date. Anything else, such as
+a computed or nested property, stops a debug build and reports `.error`. In development, CloudKit makes the field
+sortable when it is first saved. Before release, check that it is sortable when deploying the schema.
 
 ## Refresh and write status
 
 PublicStorage refreshes on the first view update, when the collection key changes, when the scene returns to
-`.active`, and when the iCloud account changes. Call `await $likes.refresh()` to reload manually and give pending
-writes another opportunity to sync. Use `$likes.isRefreshing` and `$likes.refreshError` to track reads.
+`.active`, and when the iCloud account changes. Each refresh reads your own contribution by its name, which shows at
+once, and a list’s query, which can lag a new save by several seconds. Call `await _others.refresh()` to reload
+manually and give a waiting write another try.
 
-With a known iCloud account, saves and deletes update the visible collection immediately. The latest edit
-becomes eligible to send after 500 ms without another edit. Transient failures retry automatically. Observe
-`$likes.status` for the state of the write.
+Your latest edit is sent after 500 ms without another edit. Transient failures retry automatically.
 
 | Status | Meaning |
 | --- | --- |
-| `.synced` | No local edits are pending, including after CloudKit confirms a save or delete. |
-| `.syncing` | An edit is waiting for the debounce, in flight, or scheduled for another attempt. |
-| `.offline` | A pending edit is waiting for a connection. The local list already reflects it. |
-| `.error(let error)` | A write needs attention. An edit that was queued remains available for retry. |
+| `.synced` | Nothing is pending and the last refresh succeeded. |
+| `.loading` | A refresh is under way. |
+| `.syncing` | Your edit is waiting for the debounce, in flight, or scheduled for another attempt. |
+| `.offline` | Your edit is waiting for a connection. `mine` already shows it. |
+| `.error(let error)` | A write or the last refresh needs attention. A queued edit remains for retry. |
 
 ## Sign-in and offline behavior
 
@@ -87,7 +100,7 @@ becomes eligible to send after 500 ms without another edit. Transient failures r
   account-scoped file. Pending changes survive closing the window or relaunching the app. PublicStorage verifies
   the active iCloud account before uploading them. An account switch keeps the previous account’s drafts queued
   under that original account.
-- A small `SceneStorage` snapshot restores confirmed records for a returning scene. Windows showing the same
+- A small `SceneStorage` snapshot restores what each property showed for a returning scene. Windows showing the same
   collection share the live collection and write queue while the app is running. A fresh window opened offline
   can show previously confirmed records when a scene snapshot or live collection is available.
 
