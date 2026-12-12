@@ -1,7 +1,7 @@
 public import CloudKit
 public import SwiftUI
 import Foundation
-import Versioning
+public import Versioning
 
 /// The state of a `@PublicStorage` property: of the account's own contribution, and of the list it reads.
 public enum PublicStorageStatus: Sendable {
