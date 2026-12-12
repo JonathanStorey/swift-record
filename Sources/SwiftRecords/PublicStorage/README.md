@@ -57,8 +57,8 @@ When no one is signed in, `others` holds every contribution.
 `$others` is the `PublicStorageStatus`. A property of either shape also has `status` and `refresh()` on its backing
 property, such as `_mine.status`. Both properties of one key and type share one queue of writes.
 
-Without a key, write `@PublicStorage()`, which reads the type’s default collection. A property with no arguments at
-all would have to be passed to the view’s initializer. For a key supplied at runtime, initialize the backing property
+Without a key, such as `@PublicStorage private var mine: Like?`, a property reads the type’s default collection. For
+a key supplied at runtime, initialize the backing property
 in the view’s initializer, such as `_others = PublicStorage(postID)`.
 
 ## Sorting and limits

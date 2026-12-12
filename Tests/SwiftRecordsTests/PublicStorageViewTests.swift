@@ -12,7 +12,8 @@ private struct PostLikes: View {
     @PublicStorage("post-123") private var others: [Like]
     @PublicStorage("post-123") private var mine: Like?
     @PublicStorage("post-123", sort: \.score, order: .reverse, limit: 50) private var top: [Like]
-    @PublicStorage() private var defaultCollection: [Like]
+    @PublicStorage private var defaultCollection: [Like]
+    @PublicStorage private var defaultMine: Like?
 
     var body: some View {
         List {

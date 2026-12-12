@@ -36,7 +36,8 @@ struct PublicStorageCloud<Element: Codable> {
 
     var cloudContainer: CKContainer { container ?? .default() }
     private var database: CKDatabase { cloudContainer.publicCloudDatabase }
-    private var collection: String { Self.digest([identity]) }
+    /// The value of `collectionField` on every record of this collection.
+    var collection: String { Self.digest([identity]) }
 
     /// The schema of `Element`, whose title names the record type.
     ///

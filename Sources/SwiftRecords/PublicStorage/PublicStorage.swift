@@ -18,17 +18,24 @@ public enum PublicStorageStatus: Sendable {
 }
 
 /// What a `@PublicStorage` property can hold: a list of every other account's contributions, or the account's own one.
-public protocol PublicStorageValue: DiffableByElement {
+public protocol PublicStorageValue: DiffableByElement where Element: Codable {
     /// What a `@PublicStorage` property holding this value gives as `$`.
     associatedtype Projection
+
+    /// The property reading the default collection, which `@PublicStorage()` makes.
+    @MainActor static func defaultStorage() -> PublicStorage<Self>
 }
 
 extension Array: PublicStorageValue where Element: Codable {
     public typealias Projection = PublicStorageStatus
+
+    @MainActor public static func defaultStorage() -> PublicStorage<Self> { PublicStorage("") }
 }
 
 extension Optional: PublicStorageValue where Wrapped: Codable {
     public typealias Projection = Binding<Wrapped?>
+
+    @MainActor public static func defaultStorage() -> PublicStorage<Self> { PublicStorage("") }
 }
 
 /// A collection in the app's public CloudKit database, where each iCloud account has at most one contribution, read
@@ -45,10 +52,9 @@ extension Optional: PublicStorageValue where Wrapped: Codable {
 /// only when it refreshes. `mine` changes at once, and its edits are sent shortly after. Both properties of one key
 /// and type share one queue of writes, in every window.
 ///
-/// Without a key, the property reads the type's default collection: write `@PublicStorage()`, since a property with
-/// no arguments at all would have to be passed to the view's initializer.
+/// Without a key, such as `@PublicStorage private var mine: Like?`, the property reads the type's default collection.
 @MainActor @propertyWrapper
-public struct PublicStorage<Value: PublicStorageValue>: DynamicProperty where Value.Element: Codable {
+public struct PublicStorage<Value: PublicStorageValue>: DynamicProperty {
     typealias Query = PublicStorageCloud<Value.Element>.Query
 
     @Environment(\.scenePhase) private var scenePhase
@@ -83,8 +89,14 @@ public struct PublicStorage<Value: PublicStorageValue>: DynamicProperty where Va
         Self.keep(sync, query, in: $data)
     }
 
+    /// The type's default collection, as a list or the account's own contribution by the property's type. It lets a
+    /// property be written with no arguments at all, so a view's initializer never needs it.
+    public init() {
+        self = Value.defaultStorage()
+    }
+
     /// Every other account's contribution to the collection `key`, oldest first, all of them.
-    public init<Element>(_ key: String = "") where Value == [Element] {
+    public init<Element>(_ key: String) where Value == [Element] {
         self.init(key, list: Query(sort: nil, order: .forward, limit: nil))
     }
 
@@ -106,7 +118,7 @@ public struct PublicStorage<Value: PublicStorageValue>: DynamicProperty where Va
 
     /// The account's own contribution to the collection `key`, read by its name. Set it through `$` to save it, or to
     /// `nil` to delete it.
-    public init<Element>(_ key: String = "") where Value == Element? {
+    public init<Element>(_ key: String) where Value == Element? {
         self.init(key, query: nil, read: { sync, cached in sync.mine(cached: cached) }, project: { sync, storage in
             Binding(get: { @MainActor in sync.mine(cached: storage.wrappedValue) }, set: { @MainActor value in
                 sync.submit(value)
@@ -140,7 +152,8 @@ public struct PublicStorage<Value: PublicStorageValue>: DynamicProperty where Va
 
     private func updateOnMainActor() {
         let (sync, query, storage) = (sync, query, $data)
-        let key = cloud.storageKey
+        // A new collection or list reads afresh.
+        let key = "\(cloud.storageKey).\(query?.name ?? "mine")"
         let reload = viewState.key != key || (scenePhase == .active && viewState.phase != .active)
         viewState.key = key
         viewState.phase = scenePhase
@@ -220,6 +233,16 @@ extension PublicStorage where Value.Element: Equatable {
             notes.append("CloudKit names the account's own record's creator \(record.creatorUserRecordID?.recordName ?? "nil"); the account is \(account).")
             let own: Value.Element? = try await cloud.own(account: account, schema: schema)?.value
             if own != first { problems.append("Reading the contribution by name found \(String(describing: own)), not \(first).") }
+            // The query lists a new record only once CloudKit has indexed it, so wait until it lists the account's own,
+            // and only then check that each list leaves it out.
+            let request = CKQuery(recordType: schema.title ?? "", predicate: NSPredicate(format: "%K == %@", CKRecord.collectionField, cloud.collection))
+            let start: ContinuousClock.Instant = .now
+            var isIndexed = false
+            while !isIndexed, ContinuousClock.now - start < .seconds(45) {
+                isIndexed = try await container.publicCloudDatabase.records(matching: request).matchResults.contains { $0.0 == id }
+                if !isIndexed { try await Task.sleep(for: .seconds(3)) }
+            }
+            notes.append(isIndexed ? "The query listed the new record after \(ContinuousClock.now - start)." : "The query had not listed the new record after 45 seconds.")
             for query in [Query(sort: nil, order: .forward, limit: nil), Query(sort: sort, order: .reverse, limit: 5)] {
                 do {
                     let listed: [Value.Element] = try await cloud.others(account: account, query: query).map(\.value)
