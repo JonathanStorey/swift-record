@@ -157,20 +157,23 @@ private final class PublicStorageRegistry {
 }
 
 extension PublicStorage where Element: Equatable {
-    /// Plays a contribution's life against the public database of `container`, in the collection `key`: saves `first`,
-    /// reads it back directly and through the collection's query, saves `second` over it, reads it back, then deletes
-    /// it. Returns what went wrong, and a note on each step, such as the creator CloudKit reports for the account's own
-    /// record.
+    /// Plays a contribution's life against the public database of `container`, in the collection `key`, and returns
+    /// what went wrong, and a note on each step, such as the creator CloudKit reports for the account's own record.
+    ///
+    /// It saves `first`, reads it back directly and through the collection's query, then saves `second` over it.
+    /// Then it saves `third` as another of the account's devices would, edited from `first` without having seen
+    /// `second`, which must merge with `second` into `merged`. Then it deletes the contribution.
     @_spi(Testing)
-    public static func check(_ first: Element, then second: Element, key: String, in container: CKContainer) async -> (problems: [String], notes: [String]) {
+    public static func check(_ first: Element, then second: Element, meanwhile third: Element, merging merged: Element,
+                             key: String, in container: CKContainer) async -> (problems: [String], notes: [String]) {
         let cloud = PublicStorageCloud<Element>(identity: key, container: container)
         var problems: [String] = [], notes: [String] = []
         do {
             let schema: JSONSchema = try cloud.schema()
             let account: String = try await container.userRecordID().recordName
             let id = CKRecord.ID(recordName: cloud.name(for: account))
-            let saved: Element? = try await cloud.send(first, account: account)?.value
-            if saved != first { problems.append("The save answered \(String(describing: saved)), not \(first).") }
+            let original: PublicStorageCloud<Element>.Entry? = try await cloud.send(first, modified: .now, base: nil, account: account)
+            if original?.value != first { problems.append("The save answered \(String(describing: original?.value)), not \(first).") }
             let record: CKRecord = try await container.publicCloudDatabase.record(for: id)
             notes.append("CloudKit names the account's own record's creator \(record.creatorUserRecordID?.recordName ?? "nil"); the account is \(account).")
             let own: Element? = try await cloud.own(account: account, schema: schema)?.value
@@ -181,12 +184,17 @@ extension PublicStorage where Element: Equatable {
             } catch {
                 notes.append("The collection's query failed, so its indexes may be missing: \(error)")
             }
-            let edited: Element? = try await cloud.send(second, account: account)?.value
-            let reread: Element? = try await cloud.own(account: account, schema: schema)?.value
+            let edited: Element? = try await cloud.send(second, modified: .now, base: original, account: account)?.value
+            var reread: Element? = try await cloud.own(account: account, schema: schema)?.value
             if edited != second || reread != second {
                 problems.append("After the edit, the save answered \(String(describing: edited)) and a read found \(String(describing: reread)), not \(second).")
             }
-            _ = try await cloud.send(nil, account: account)
+            let stale: Element? = try await cloud.send(third, modified: .now, base: original, account: account)?.value
+            reread = try await cloud.own(account: account, schema: schema)?.value
+            if stale != merged || reread != merged {
+                problems.append("After an edit from a device that missed the last one, the save answered \(String(describing: stale)) and a read found \(String(describing: reread)), not \(merged).")
+            }
+            _ = try await cloud.send(nil, modified: .now, base: nil, account: account)
             if let left = try await cloud.own(account: account, schema: schema)?.value {
                 problems.append("After the deletion, a read still found \(left).")
             }

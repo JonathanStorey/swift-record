@@ -64,7 +64,9 @@ func runScenarios() async -> Int32 {
     let start: ContinuousClock.Instant = .now
     let (problems, notes) = await PublicStorage<Probe>.check(
         Probe(title: "First", note: "Cleared by the edit", tally: ["a": 1]),
-        then: Probe(title: "Second", note: nil, tally: ["b": 2]),
+        then: Probe(title: "Second", note: nil, tally: ["a": 1]),
+        meanwhile: Probe(title: "First", note: "Cleared by the edit", tally: ["c": 3]),
+        merging: Probe(title: "Second", note: nil, tally: ["c": 3]),
         key: "live-\(UUID().uuidString)", in: container)
     for note in notes { print("      \(note)") }
     if problems.isEmpty {

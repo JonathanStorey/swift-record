@@ -95,7 +95,8 @@ becomes eligible to send after 500 ms without another edit. Transient failures r
 
 1. Enable the app’s iCloud capability with CloudKit and configure its default container.
 2. Define a record type with the model’s Swift name, such as `Like`, and the fields used by its coding keys.
-   For each type, add the queryable String field `SD_collection` and make the server creation date sortable.
+   For each type, add the queryable String field `SD_collection` and the Date/Time field `SD_modified`, and make
+   the server creation date sortable.
    Deploy the schema to production for released apps.
 3. Grant public reads to `_world`, record creation to `_icloud`, and writes to `_creator`.
 
@@ -117,8 +118,21 @@ other name, or created by another account, is ignored, so no one can add entries
 the signed-in account's own records as created by `CKCurrentUserDefaultName` rather than its user record name, and
 PublicStorage counts those as the account's.
 
-Every save sends the whole record, so it takes no fetch first. PublicStorage checks that the signed-in account is
-still the one that made the change, so a draft never goes out under another account.
+A save takes no fetch first. PublicStorage checks that the signed-in account is still the one that made the change,
+so a draft never goes out under another account.
+
+## Edits from two devices
+
+Only one account writes a contribution, so the only conflict is between that account's own devices, such as a Mac
+and an iPhone that both edited while offline. PublicStorage settles it the way swift-database merges a value:
+
+- Each save carries the time of the edit in `SD_modified`, not the time it reached CloudKit.
+- A save names the record its edit started from, so CloudKit refuses it when another device saved since.
+- The two then merge key by key against the version both started from. A key changed on one side keeps that change.
+  A key changed on both goes to the later edit, and to this device's edit when either time is missing or they are
+  equal. A `Mergeable` value merges by its own rule, so a counter can sum.
+- The merge is saved at once, with no wait, unless it is what CloudKit already has.
+- A deletion always stands. An edit to a contribution deleted on another device saves it again, since it is newer.
 
 User record names are visible as the creators of public records, so someone could create a record at another
 account's name first, and that account could then not contribute to the collection. CloudKit offers no way to

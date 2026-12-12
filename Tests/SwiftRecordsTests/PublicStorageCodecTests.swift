@@ -34,8 +34,9 @@ struct PublicStorageCodecTests {
         let cloud = PublicStorageCloud<Like>(identity: "post-123")
         let schema = try cloud.schema()
         let value = Like(count: 4, created: Date(timeIntervalSinceReferenceDate: 123.456789), tags: ["one"], detail: Detail(title: "nested"))
-        let id = CKRecord.ID(recordName: cloud.name(for: "_account"))
-        let record: CKRecord = try cloud.record(for: value, id: id, schema: schema)
+        let record = CKRecord(recordType: "Like", recordID: CKRecord.ID(recordName: cloud.name(for: "_account")))
+        let edited = Date(timeIntervalSinceReferenceDate: 1_000)
+        try cloud.encode(value, into: record, modified: edited, schema: schema)
 
         #expect(record.recordType == "Like")
         #expect(record["count"] as? Int64 == 4)
@@ -43,6 +44,7 @@ struct PublicStorageCodecTests {
         #expect(record["tags"] as? [String] == ["one"])
         #expect(record["json"] as? String == #"{"detail":{"title":"nested"}}"#, "Nested values are readable text.")
         #expect(record[CKRecord.collectionField] is String)
+        #expect(record[CKRecord.modifiedField] as? Date == edited, "The edit's time is kept, as a database value's record keeps it.")
         let decoded = try JSONDecoder().decode(Like.self, from: CKRecordDecoder().decode(record, schema: schema))
         #expect(decoded == value)
     }
@@ -51,7 +53,8 @@ struct PublicStorageCodecTests {
         let cloud = PublicStorageCloud<Like>(identity: "post-123")
         let schema = try cloud.schema()
         let value = Like(count: 1, created: .now, tags: [], detail: Detail(title: ""), note: nil)
-        let record: CKRecord = try cloud.record(for: value, id: CKRecord.ID(recordName: cloud.name(for: "_account")), schema: schema)
+        let record = CKRecord(recordType: "Like", recordID: CKRecord.ID(recordName: cloud.name(for: "_account")))
+        try cloud.encode(value, into: record, modified: .now, schema: schema)
         #expect(record.changedKeys().contains("note"), "A nil property is sent as cleared.")
     }
 
@@ -68,7 +71,8 @@ struct PublicStorageCodecTests {
     @Test func aRecordWithoutACreatorIsNoContribution() throws {
         let cloud = PublicStorageCloud<Detail>(identity: "post-123")
         let schema = try cloud.schema()
-        let record = try cloud.record(for: Detail(title: "x"), id: CKRecord.ID(recordName: cloud.name(for: "_a")), schema: schema)
+        let record = CKRecord(recordType: "Detail", recordID: CKRecord.ID(recordName: cloud.name(for: "_a")))
+        try cloud.encode(Detail(title: "x"), into: record, modified: .now, schema: schema)
         #expect(cloud.entry(from: record, account: "_a", schema: schema) == nil)
     }
 

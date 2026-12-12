@@ -10,6 +10,11 @@ final class PublicStorageSync<Element: Codable> {
     private struct Draft: Codable {
         let revision: UUID
         let value: Element?
+        /// When the value was edited.
+        let modified: Date
+        /// The contribution the edit started from, which its save merges against when another device changed it
+        /// since.
+        var base: Entry?
     }
 
     private struct Outbox: Codable {
@@ -121,7 +126,10 @@ final class PublicStorageSync<Element: Codable> {
                 return
             }
             restore(cached)
-            outbox.drafts[account] = Draft(revision: UUID(), value: value)
+            // A draft not yet sent keeps the base it started from, since the server has not seen it.
+            let name: String = cloud.name(for: account)
+            let base: Entry? = outbox.drafts[account].map(\.base) ?? confirmed(cached: cached).first { $0.name == name }
+            outbox.drafts[account] = Draft(revision: UUID(), value: value, modified: .now, base: base)
             writeError = nil
             retryCount = 0
             sendAfter = .now.addingTimeInterval(0.5)
@@ -233,7 +241,7 @@ final class PublicStorageSync<Element: Codable> {
             }
         }
         do {
-            let saved = try await cloud.send(draft.value, account: account)
+            let saved = try await cloud.send(draft.value, modified: draft.modified, base: draft.base, account: account)
             guard generation == accountGeneration, outbox.account == account else { return }
             publicStorageLogger.debug("\(operation, privacy: .public) succeeded")
             var confirmed = entries ?? []
@@ -245,10 +253,13 @@ final class PublicStorageSync<Element: Codable> {
             isOffline = false
             if outbox.drafts[account]?.revision == draft.revision {
                 outbox.drafts.removeValue(forKey: account)
-                do { try persist() } catch {
-                    writeError = error
-                    logFailure(error, during: "Saving the local outbox")
-                }
+            } else {
+                // A later edit made while this one was in flight now starts from what was just saved.
+                outbox.drafts[account]?.base = saved
+            }
+            do { try persist() } catch {
+                writeError = error
+                logFailure(error, during: "Saving the local outbox")
             }
         } catch {
             guard generation == accountGeneration, outbox.account == account else { return }
