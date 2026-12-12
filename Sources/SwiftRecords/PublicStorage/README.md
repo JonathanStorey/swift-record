@@ -94,15 +94,16 @@ becomes eligible to send after 500 ms without another edit. Transient failures r
 ## CloudKit setup
 
 1. Enable the app’s iCloud capability with CloudKit and configure its default container.
-2. Define a record type with the model’s Swift name, such as `Like`, and the fields used by its coding keys.
-   For each type, add the queryable String field `SD_collection` and the Date/Time field `SD_modified`, and make
-   the server creation date sortable.
-   Deploy the schema to production for released apps.
-3. Grant public reads to `_world`, record creation to `_icloud`, and writes to `_creator`.
+2. In development, nothing else: the first contribution saved creates the record type, named for the model’s Swift
+   name such as `Like`, its fields, including `SD_collection` and `SD_modified`, and the queryable index on
+   `SD_collection` that the collection’s query filters on. The query is not sorted, since PublicStorage sorts the
+   collection itself, so no sortable index is needed.
+3. Check the record type’s security roles: read for `_world`, create for `_icloud`, and write for `_creator`.
+4. Before release, save a contribution of each type in development, check that `SD_collection` is queryable, and
+   deploy the schema to production in the CloudKit Console. Production creates nothing on its own.
 
-> [!IMPORTANT]
-> Add the indexes, and deploy them, before real records exist. An index added later may never cover the records
-> saved before it, so they would never appear in the collection.
+A new contribution can take several seconds to appear in other people’s queries. Your own appears at once, since
+PublicStorage reads it by name.
 
 Records use the same fields as every other record SwiftRecords writes, as `CKRecordEncoder` describes: each
 coding key with a CloudKit field type is its own field, and everything else, such as a nested struct, goes in one

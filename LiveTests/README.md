@@ -11,8 +11,7 @@ elsewhere. The scenarios that need a fault, such as signing out, are not run her
 
 Then it checks `PublicStorage` against the container's public database (`PublicStorage.check(_:then:key:in:)`, SPI):
 one contribution saved, read back by name and through the collection's query, edited, edited again from the first
-version as a device that missed the edit would, which must merge, and deleted, in a new collection each run. It prints the creator CloudKit reports for the account's own record, and whether the query ran. The query
-needs the `SD_collection` field queryable and the creation date sortable in the development schema.
+version as a device that missed the edit would, which must merge, and deleted, in a new collection each run. It prints the creator CloudKit reports for the account's own record, and fails when the collection's query fails.
 
 ```sh
 LiveTests/run.sh

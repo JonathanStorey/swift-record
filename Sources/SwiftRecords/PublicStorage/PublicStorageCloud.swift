@@ -63,7 +63,6 @@ struct PublicStorageCloud<Element: Codable> {
         let schema: JSONSchema = try schema()
         let query = CKQuery(recordType: schema.title ?? "",
                             predicate: NSPredicate(format: "%K == %@", CKRecord.collectionField, collection))
-        query.sortDescriptors = [NSSortDescriptor(key: CKRecord.SystemFieldKey.creationDate, ascending: true)]
         var page = try await database.records(matching: query)
         var entries: [String: Entry] = [:]
         while true {

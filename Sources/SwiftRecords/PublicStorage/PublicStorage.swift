@@ -180,9 +180,9 @@ extension PublicStorage where Element: Equatable {
             if own != first { problems.append("Reading the contribution by name found \(String(describing: own)), not \(first).") }
             do {
                 let listed: [Element] = try await cloud.load(account: nil).map(\.value)
-                notes.append("The collection's query listed \(listed.count) contribution(s).")
+                notes.append("The collection's query listed \(listed.count) contribution(s), which may lag a new save.")
             } catch {
-                notes.append("The collection's query failed, so its indexes may be missing: \(error)")
+                problems.append("The collection's query failed: \(error)")
             }
             let edited: Element? = try await cloud.send(second, modified: .now, base: original, account: account)?.value
             var reread: Element? = try await cloud.own(account: account, schema: schema)?.value
