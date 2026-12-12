@@ -253,23 +253,6 @@ extension JSONSchema {
             throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has an @Asset below its top level. Only a top-level property can hold one."))
         }
     }
-
-    /// Whether CloudKit can sort records by this property's field: one number, string or date, not a `Decimal`,
-    /// which it holds as text, an asset, or an encrypted value.
-    var isSortableField: Bool {
-        let schema = unwrapped
-        if case .number(let format) = schema, format == .decimal { return false }
-        return schema.isScalar && !isAsset && !isEncrypted
-    }
-
-    /// Throws unless a value of this schema can be a record in the public database: one `checkRecord()` accepts, with
-    /// no `@Encrypted` property anywhere, since the public database encrypts nothing.
-    func checkPublicRecord() throws {
-        try checkRecord()
-        if properties?.values.contains(where: \.holdsEncrypted) == true {
-            throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has an @Encrypted property, which the public database cannot encrypt."))
-        }
-    }
 }
 
 private extension JSONSchema {

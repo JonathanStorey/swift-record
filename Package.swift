@@ -41,7 +41,7 @@ let package = Package(
                 .product(name: "SwiftDatabase", package: "swift-database"),
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
-            exclude: ["PublicStorage/README.md", "Server/README.md"],
+            exclude: ["Server/README.md"],
             swiftSettings: swiftSettings
         ),
         .testTarget(
