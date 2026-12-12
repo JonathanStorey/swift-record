@@ -22,6 +22,13 @@ struct LiveCloud: SyncHarness {
     }
 }
 
+/// A contribution to a public collection, with a nested value that goes in the `json` field.
+struct Probe: Codable, Equatable {
+    var title: String
+    var note: String?
+    var tally: [String: Int]
+}
+
 /// Removes every zone of the private database but the default one, so a run never meets another's records.
 func removeZones(in container: CKContainer) async {
     guard let zones = try? await container.privateCloudDatabase.allRecordZones().map(\.zoneID).filter({ $0 != CKRecordZone.default().zoneID }),
@@ -53,11 +60,28 @@ func runScenarios() async -> Int32 {
             print("FAIL  \(error)")
         }
     }
+    // One account's contribution to a public collection, in a collection of its own each run.
+    let start: ContinuousClock.Instant = .now
+    let (problems, notes) = await PublicStorage<Probe?>.check(
+        Probe(title: "First", note: "Cleared by the edit", tally: ["a": 1]),
+        then: Probe(title: "Second", note: nil, tally: ["a": 1]),
+        meanwhile: Probe(title: "First", note: "Cleared by the edit", tally: ["c": 3]),
+        merging: Probe(title: "Second", note: nil, tally: ["c": 3]),
+        sortedBy: \Probe.title,
+        key: "live-\(UUID().uuidString)", in: container)
+    for note in notes { print("      \(note)") }
+    if problems.isEmpty {
+        print("PASS  publicStorage  (\(ContinuousClock.now - start))")
+    } else {
+        failures += 1
+        print("FAIL  publicStorage: \(problems.joined(separator: " "))")
+    }
+
     let skipped: [SyncScenario] = SyncScenario.allCases.filter { !scenarios.contains($0) }
     print("Not run here: \(skipped.map(\.rawValue).joined(separator: ", "))")
 
     await removeZones(in: container)
-    print(failures == 0 ? "All \(scenarios.count) scenarios passed." : "\(failures) of \(scenarios.count) scenarios failed.")
+    print(failures == 0 ? "All \(scenarios.count + 1) checks passed." : "\(failures) of \(scenarios.count + 1) checks failed.")
     return failures == 0 ? 0 : 1
 }
 

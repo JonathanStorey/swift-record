@@ -175,9 +175,7 @@ private extension CKRecordEncoder {
         guard !others.isEmpty, let data = try? encoder.encode(JSONRepresentation.object(others)) else { return nil }
         return String(decoding: data, as: UTF8.self) as NSString
     }
-}
 
-extension CKRecordEncoder {
     /// The field for `value` under `schema`, or `nil` when CloudKit has no field type for it.
     func field(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
@@ -194,7 +192,7 @@ extension CKRecordEncoder {
     }
 
     /// The field for a single `value` under `schema`, or `nil` when CloudKit has no field type for it.
-    private func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
+    func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
         case (.boolean, .bool(let flag)):
             NSNumber(value: Int64(flag ? 1 : 0))
@@ -253,6 +251,23 @@ extension JSONSchema {
         }
         if json.count(of: "x-asset") != properties.values.count(where: \.isAsset) {
             throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has an @Asset below its top level. Only a top-level property can hold one."))
+        }
+    }
+
+    /// Whether CloudKit can sort records by this property's field: one number, string or date, not a `Decimal`,
+    /// which it holds as text, an asset, or an encrypted value.
+    var isSortableField: Bool {
+        let schema = unwrapped
+        if case .number(let format) = schema, format == .decimal { return false }
+        return schema.isScalar && !isAsset && !isEncrypted
+    }
+
+    /// Throws unless a value of this schema can be a record in the public database: one `checkRecord()` accepts, with
+    /// no `@Encrypted` property anywhere, since the public database encrypts nothing.
+    func checkPublicRecord() throws {
+        try checkRecord()
+        if properties?.values.contains(where: \.holdsEncrypted) == true {
+            throw EncodingError.invalidValue(self, EncodingError.Context(codingPath: [], debugDescription: "\(title ?? "The type") has an @Encrypted property, which the public database cannot encrypt."))
         }
     }
 }
