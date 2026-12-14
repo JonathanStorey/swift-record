@@ -17,7 +17,7 @@ extension CKRecordServer {
     /// The ID of the record that holds the value `id` names: `<type>:<id as JSON>` in its zone, the name
     /// `CKRecordEncoder` gives it, or `nil` when the identifier is not valid JSON.
     static func recordID<Server>(for id: Database<Server>.Snapshot.ID) -> CKRecord.ID? {
-        try? CKRecord.ID(type: id.type, id: id.id, zoneID: zoneID(for: id.zone))
+        try? CKRecord.ID(type: id.type, id: id.value, zoneID: zoneID(for: id.zone))
     }
 
     /// The identifier `recordID` names, or `nil` when it is not one of ours, such as a zone's share.
