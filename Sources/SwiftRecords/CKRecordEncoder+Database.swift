@@ -27,7 +27,7 @@ extension CKRecordEncoder {
         guard let value = snapshot.json else {
             throw EncodingError.invalidValue(snapshot.id.type, EncodingError.Context(codingPath: [], debugDescription: "A removal has no record to send."))
         }
-        let recordID = try CKRecord.ID(type: snapshot.id.type, id: snapshot.id.id, zoneID: zoneID)
+        let recordID = try CKRecord.ID(type: snapshot.id.type, id: snapshot.id.value, zoneID: zoneID)
         // A reference's ends become fields of their own, so they leave the JSON the base `encode` writes.
         var json: Data = value, ends: [(key: String, end: JSONRepresentation.Object)] = []
         if snapshot.id.type == CKRecord.referenceType, case .object(let pairs) = try JSONDecoder().decode(JSONRepresentation.self, from: json) {
