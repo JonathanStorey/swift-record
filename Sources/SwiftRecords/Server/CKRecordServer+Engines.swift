@@ -133,7 +133,7 @@ extension CKRecordServer {
             for (zoneID, records) in refetched {
                 let zone: Zone = CKRecordServer.zone(for: zoneID, in: session)
                 for type in session.schemas.keys {
-                    for row in try session.fetch(type, where: .constant(true), in: zone) where row.tag != nil && !pending.contains(row.id) {
+                    for row in try session.fetch(type, in: zone) where row.tag != nil && !pending.contains(row.id) {
                         guard let recordID = CKRecordServer.recordID(for: row.id), !records.contains(recordID) else { continue }
                         gone.append(row.id)
                     }
@@ -401,7 +401,7 @@ extension CKRecordServer {
                 for deletion in deletions {
                     let zone = CKRecordServer.zone(for: deletion.zoneID, in: session)
                     for type in session.schemas.keys {
-                        synced += try session.fetch(type, where: .constant(true), in: zone).filter { $0.tag != nil && !pending.contains($0.id) }.map(\.id)
+                        synced += try session.fetch(type, in: zone).filter { $0.tag != nil && !pending.contains($0.id) }.map(\.id)
                     }
                 }
             }

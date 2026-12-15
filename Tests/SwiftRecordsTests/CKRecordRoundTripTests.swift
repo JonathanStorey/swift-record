@@ -138,7 +138,7 @@ struct CKRecordReferenceRoundTripTests {
     struct Folder: Codable, Identifiable {
         var id: String
         var name: String = ""
-        @References(to: Note.self) var notes: References<Note>
+        @References var notes: [Note]
 
         // Written out, since Swift 6.3 drops the memberwise init of a type holding a reference.
         init(id: String, name: String) {
@@ -150,7 +150,7 @@ struct CKRecordReferenceRoundTripTests {
     struct Note: Codable, Identifiable {
         var id: String
         var title: String = ""
-        @Reference(from: \Folder.notes) var folder: Reference<Folder>
+        @Reference(from: \Folder.notes) var folder: Folder?
 
         init(id: String, title: String) {
             self.id = id
@@ -170,7 +170,7 @@ struct CKRecordReferenceRoundTripTests {
         let store = RecordCloud.Store()
         let sender = try await device(store)
         let folder = Folder(id: "f1", name: "Work"), note = Note(id: "n1", title: "Hello")
-        try sender.database.transaction { $0.insert(note, into: folder, at: \.notes) }
+        try sender.database.transaction { $0.insert(note, into: folder, at: \.$notes) }
         try await sender.database.sync()
 
         let records: [CKRecord] = store.records.withLock { Array($0.values) }
@@ -191,15 +191,14 @@ struct CKRecordReferenceRoundTripTests {
     @Test func anotherDeviceReadsTheSameReference() async throws {
         let store = RecordCloud.Store()
         let sender = try await device(store)
-        try sender.database.transaction { $0.insert(Note(id: "n1", title: "Hello"), into: Folder(id: "f1", name: "Work"), at: \.notes) }
+        try sender.database.transaction { $0.insert(Note(id: "n1", title: "Hello"), into: Folder(id: "f1", name: "Work"), at: \.$notes) }
         try await sender.database.sync()
 
         let receiver = try await device(store)
         try await receiver.database.sync()
         let note = try #require(try receiver.database.fetch(Note.self, id: "n1"))
-        #expect(try receiver.database.fetch(note.folder)?.id == "f1")
-        let folder = try #require(try receiver.database.fetch(Folder.self, id: "f1"))
-        #expect(try receiver.database.fetch(folder.notes).map(\.id) == ["n1"])
+        #expect(try receiver.database.fetch(\.folder, of: note)?.id == "f1")
+        #expect(try receiver.database.fetch(\Folder.$notes, of: "f1").map(\.id) == ["n1"])
 
         // Both devices store the reference byte for byte, and fetching it back sends nothing.
         let sent = try #require(try sender.cloud.session.withLock { $0 }?.pending()).isEmpty
