@@ -5,6 +5,16 @@ public import SwiftDatabase
 import Synchronization
 public import Versioning
 
+/// A database that syncs with the signed-in user's iCloud, as `LocalDatabase` is one that never syncs.
+///
+/// ```swift
+/// WindowGroup { NoteList() }
+///     .database(for: [Note.self], server: CKRecordServer())
+///
+/// @Environment(CloudDatabase.Context.self) private var context
+/// ```
+public typealias CloudDatabase = Database<CKRecordServer>
+
 /// Syncs a `Database` with the signed-in user's iCloud through `CKSyncEngine`: one engine for the private database,
 /// which holds the user's own zones, and one for the shared database, which holds zones other users shared with them.
 ///
