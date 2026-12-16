@@ -69,9 +69,10 @@ final class RecordCloud: SyncableServer {
         }
     }
 
-    /// The snapshot this device's database stores for `id`, with its `patch`.
+    /// The snapshot this device's database stores for `id`, with its `patch`, or `nil` when there is none or it is a
+    /// local removal, read through the public session as any server reads its type's rows.
     func stored(_ id: Snapshot.ID) throws -> Snapshot? {
-        try session.withLock { $0 }?.fetch(id: id)
+        try session.withLock { $0 }?.fetch(id.type, in: id.zone).first { $0.id == id }
     }
 
     /// The keys the record `name` last sent.

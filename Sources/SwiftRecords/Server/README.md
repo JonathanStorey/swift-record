@@ -2,8 +2,9 @@
 
 This folder holds `CKRecordServer`, which syncs a swift-database `Database` with the signed-in user's iCloud through
 two `CKSyncEngine`s. This guide walks through what happens in each sync scenario, both when it succeeds and when it
-fails. It covers the database's merge and rebase rules, the engines' events, CloudKit's errors, and changes between
-app versions.
+fails. It covers the engines' events, CloudKit's errors, and what CloudKit adds to changes between app versions. How
+the database itself merges, rebases and keeps another version's keys, whatever the server, is in swift-database's
+[Database scenarios](https://github.com/JonathanStorey/swift-database/blob/main/Documentation/Scenarios.md), which `TestServer` plays.
 
 Each scenario is short. It says what the database, the server and the engines do, in the terms the code uses. Where
 other developers have reported a pitfall with `CKSyncEngine`, the scenario says how this design meets it, and where
@@ -240,50 +241,15 @@ sorted into the protocol, the database, swift-record and the app.
 
 ## Receiving remote changes
 
-- **A new value from another device.** The record is decoded to JSON and merged. With nothing stored, its JSON
-  becomes the value and the base, and its system fields become the `tag`.\
-  **Grade: A.**
-- **An edit to a value with no local changes.** The server's JSON replaces the value and becomes the base.\
-  **Grade: A.**
-- **An edit to a value with local changes.** The database merges three ways: the base, the local value and the
-  server's. Keys only one side changed take that side. A key both sides changed is settled by its type: a
-  `Mergeable` type merges by its own rule, an array of `Identifiable` elements merges by `id`, and a dictionary merges
-  by key. Any conflict left takes the database's `mergeStrategy` side, `.ours` by default. The result stays pending
-  against the server's value, so only what differs from it is sent.\
-  **Grade: A.**
-- **A value created on two devices with the same id.** There is no common base, so only what both sides share
-  merges, and conflicts take the `mergeStrategy` side.\
-  **Grade: A.**
-- **Our own upload coming back.** A fetch may return a record this device just sent, and others have seen this happen
-  even without any other device. JSON equal to the stored value ends the pending change without merging, so a counter
-  that sums its changes never counts them twice.\
-  **Grade: A.**
-- **The same page delivered twice.** Merging the same record twice changes nothing the second time.\
-  **Grade: A.**
-- **A removal on another device, with no local changes.** The row is deleted.\
-  **Grade: A.**
-- **A removal on another device, with local edits.** The removal wins and the row is deleted. This matches CloudKit,
-  which applies a deletion without checking for changes.\
-  **Grade: A.**
-- **A local removal against an edit from another device.** The local removal stands. The server's edit becomes the
-  base, and the removal is sent against its latest tag.\
-  **Grade: A.**
-- **A removal that comes back after the same value was created again here.** The value created here has no base on
-  the server, so the removal is ignored and the new value is sent.\
-  **Grade: A.**
-- **A record that holds an asset.** The asset's file is copied into the database's asset folder and named for its
-  bytes. A file already there under that name is not copied again.\
-  **Grade: A.**
+How the database saves what a fetch brings, such as a new value, an edit with or without local changes, a value
+created on two devices, our own upload coming back, a removal against a local edit, an asset or a key this app does
+not declare, is the same for every server, so it is in swift-database's
+[Database scenarios](https://github.com/JonathanStorey/swift-database/blob/main/Documentation/Scenarios.md#through-a-servers-session). These are CloudKit's own.
+
 - **A record that is not a value.** A zone's share, or any record not named `<type>:<id as JSON>`, is skipped. A
   record that cannot be decoded is skipped and logged, and is lost to this device until it changes again, as
   [A fetched record that cannot be read](#local-storage-and-processes) describes.\
   **Grade: B.** *Recommendation:* fetch an unreadable record again by ID, as that scenario recommends.
-- **A record with a field this app does not declare, such as an optional property a newer version added.** Every
-  field is read, whatever the schema says, so the stored JSON keeps the key, and the value still fits this app's
-  schema, since an undeclared key never makes a value unreadable. When this app edits the value, it keeps the key
-  and sends only what it changed. Point-Free caches such records and fills a new column from them when the app
-  updates, which our stored JSON gives for free.\
-  **Grade: A.**
 - **A push arrives.** With the Remote notifications background mode, each engine fetches on its own when CloudKit
   sends a push.\
   **Grade: A.**
@@ -302,11 +268,13 @@ sorted into the protocol, the database, swift-record and the app.
   **Grade: A.**
 - **Both devices edited different keys.** The merge keeps both edits, and the resend sets only this device's keys.\
   **Grade: A.**
-- **Both devices edited the same key.** The key's type settles it, or else the `mergeStrategy` side.\
+- **Both devices edited the same key.** The key's type settles it, or else the side whose value was modified
+  later.\
   **Grade: A.**
 - **The record was deleted on the server since its tag.** CloudKit answers `unknownItem`. As in Apple's sample, the
   row's base moves to nothing and the value is sent again as new, so a local edit brings the record back. When the
-  fetch of that deletion arrives first instead, the deletion wins, as described above.\
+  fetch of that deletion arrives first instead, the deletion wins, as a removal against a local edit
+  does in swift-database's guide.\
   **Grade: A.**
 - **A removal of something already gone.** `unknownItem`, `zoneNotFound` or `userDeletedZone` on a deletion confirms
   it.\
@@ -362,9 +330,6 @@ refused change to try again.
   save, the old values stay on the server, and if it sends the deletion last, the new value is lost.\
   **Grade: C.** *Recommendation:* test on a device, and if the order is not kept, hold the zone's new values until
   the deletion is confirmed, then save the zone.
-- **Deleting every value in a zone from the app.** `batch.delete(zone:)` deletes each value as the app deletes one, so
-  the deletions sync. The zone itself stays.\
-  **Grade: A.**
 - **A zone deleted on another device.** The fetch reports the zone's deletion, and its values are deleted here,
   including changes not yet sent, since the removal wins.\
   **Grade: A.**
@@ -443,52 +408,18 @@ refused change to try again.
 
 ## App versions and schemas
 
-- **A newer version adds an optional property.** An older app reads every field, so the new key is kept in its stored
-  JSON. When the older app edits the value, it keeps keys it does not declare, and it sends only the keys it
-  changed, so it never removes the new field. When the device later updates, the stored JSON already holds the new
-  key. Apps that map records into typed models miss this, and never see a new field until the record changes again.\
-  **Grade: A.**
-- **A newer version stops using a property.** The key stays in the stored JSON and on the record, so older versions
-  still read it.\
-  **Grade: A.**
-- **A newer version adds an enum case.** An older app's schema lists the cases it knows, so a key with a new case
-  does not fit it, and the value reads as missing in that app. The key belongs to the version that wrote it: an
-  insert over the value keeps it as synced and saves and sends the rest, and a fetched value keeps the server's key
-  while the rest merges with local edits. So the older app never writes its own shape over the newer case, and the
-  user's edit to anything else is kept. Others have lost data when an older app decoded an unknown case as `nil` and
-  saved that back. Here that cannot happen, so a `CaseIterable` enum, whose schema lists its cases, may even decode
-  an unknown case as a fallback, and the older app then shows the value too.\
-  **Grade: A.**
-- **A newer version changes a property's type.** The key reads as another version's in the older app, so the value
-  reads as missing there, and the key keeps the server's value on every save and merge while the rest of the value
-  syncs as usual. CloudKit fixes a field's type once it exists, so a new type needs a new property name anyway.\
-  **Grade: A.**
-- **A newer version adds a required property.** An older value lacks the key, which marks it as an older version's,
-  so it merges with local changes and an insert over it is saved. `fetch` fills the key with an empty value of a kind
-  `Database.defaults` names, `false`, `0`, `""`, `[]` or `[:]` from the start, or with the type's own default when it
-  conforms to `JSONDefaultable`. A key nothing fills, such as an enum without a default, still hides the value, so give
-  such a property a `JSONDefaultable` default or make it optional. Point-Free meets the same case with a default value
-  for the new column.\
-  **Grade: A.**
+An older app keeps every key a newer one writes, a key it cannot read keeps the other version's value, a missing key
+is filled, and a renamed type is another type. Those rules belong to the database, and swift-database's
+[Database scenarios](https://github.com/JonathanStorey/swift-database/blob/main/Documentation/Scenarios.md#app-versions-and-schemas) follows each. These are what CloudKit adds.
+
 - **A field that is not in the production schema.** CloudKit's production schema accepts only fields and record types
   deployed from development. A record with a new field is refused with `invalidArguments`, as "Cannot create or
   modify field". Deploy the schema before shipping the version that writes it. Once it is deployed, each refused value
   is sent again at the next launch, or sooner when the app saves it again.\
   **Grade: A.**
-- **Renaming a type, or changing its id's type.** A value's record type is its type's name and its record name holds
-  its id as JSON, so `Note` renamed `Memo`, or an `Int` id changed to a `UUID`, names different records. The renamed
-  app sees none of the old ones, which stay in the database as another type's values and keep syncing, unread. Keep
-  stored names and id types for good, and migrate by reading old values and inserting new ones. Point-Free offers a
-  migration for one case, integer keys to UUIDs.\
-  **Grade: B.** *Recommendation:* keep the rule. The database supports changes that keep a type's name and id, such
-  as added, removed or optional properties, and leaves larger schema changes to the app.
 - **Date and Decimal strategies.** The server writes a `Date` as a `Double` and a `Decimal` as a `String`, the
   encoder's defaults, so each round-trips exactly. Changing a strategy would change the field's type, which CloudKit
   refuses once records exist.\
-  **Grade: A.**
-- **No clock decides a conflict.** Merges compare each side with their common base, so a device with a wrong clock
-  cannot win every conflict. Point-Free keeps a modification time for each field and lets the later one win, which
-  trusts each device's clock.\
   **Grade: A.**
 
 ## Keeping the database and CloudKit in step
@@ -498,11 +429,11 @@ consistent with each other across values, zones, devices and processes.
 
 ### Names and identity
 
-- **A value's type is its bare type name.** The database names a type with `String(describing:)`, which gives a
-  nested type only its own name, so `Library.Item` and `Store.Item` are both `Item`. Their values would share one
-  schema here and one record type in CloudKit. So `Database.init` throws when two registered types share a name,
-  naming both, as Point-Free checks its tables when its engine starts. One type registered twice still opens.\
-  **Grade: A.**
+A row is keyed by its zone, its type's name and its id, two types with one name fail as the database opens, and a
+move between zones is a removal and an insert, as swift-database's
+[Database scenarios](https://github.com/JonathanStorey/swift-database/blob/main/Documentation/Scenarios.md#ids-and-identity) describes. A record is named the same way, so CloudKit's own rules are what
+remain.
+
 - **A generic type.** `Box<Int>` would name its records `Box<Int>`. The database stores its values under that name
   without trouble, but Apple's documentation sets no rules for record type names, and a name with angle brackets is
   untested. So `CKRecordServer.schema(for:)` refuses any type name that is not an ASCII letter followed by ASCII
@@ -518,12 +449,6 @@ consistent with each other across values, zones, devices and processes.
   refuses such a write in the database, with an error the app can catch.\
   **Grade: B.** *Recommendation:* give a type whose ids come from what a user typed a `UUID` id, and keep the text in
   a property.
-- **The same id in two zones is two values.** A row's identity is its type, its id and its zone, as a record's is.
-  Inserting a value into a second zone copies it, and the copies sync and merge apart from then on.\
-  **Grade: A.**
-- **Moving a value to another zone is a removal and an insert.** CloudKit cannot move a record between zones. The
-  value leaves the first zone as any removal does, and it arrives in the second zone as new.\
-  **Grade: A.**
 
 ### Changes the server makes itself
 
@@ -540,10 +465,11 @@ consistent with each other across values, zones, devices and processes.
 
 ### Races between devices
 
-- **The last device to send wins a conflicting key.** With `.ours`, each device keeps its own side of a conflict.
-  The device that sends second meets `serverRecordChanged`, keeps its side, and sends again, and the first device
-  then fetches that value with nothing of its own left to merge. Every device ends with the last sender's key. A
-  `Mergeable` type, such as a counter that sums, keeps both sides instead.\
+- **A conflicting key goes to the later edit, not the last send.** The device that sends second meets
+  `serverRecordChanged`, merges the server's record as a fetch would, and keeps the side whose value was modified
+  later, then sends again, and the first device fetches that value with nothing of its own left to merge. Every
+  device ends with the later edit, whichever sent last. A `Mergeable` type, such as a counter that sums, keeps both
+  sides instead.\
   **Grade: A.**
 - **A removal against an edit.** A removal fetched before the edit is sent wins. An edit sent before the removal is
   fetched meets `unknownItem` and brings the value back as new, as in Apple's sample. Every device ends up agreeing,
@@ -636,9 +562,8 @@ what the user may do are the server's own methods.
 
 ### The database
 
-Nothing is left here. A missing key is filled from `Database.defaults` or a `JSONDefaultable` type, a key this app
-cannot read keeps the other version's value while the rest saves and merges, and two types with one name fail as the
-database opens. Renaming a type or changing its id's type stays a rule for the app, not a database feature.
+Nothing is left here from CloudKit's scenarios. The database's own scenarios, and what they recommend, are in
+swift-database's [Database scenarios](https://github.com/JonathanStorey/swift-database/blob/main/Documentation/Scenarios.md#recommendations-by-priority).
 
 ### swift-record
 
